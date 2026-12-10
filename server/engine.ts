@@ -1503,6 +1503,21 @@ function buildManpowerPayload(defaultCutoffIso = '') {
   );
   const categories = Array.from(new Set(dailyEvents.map((r) => r.category))).sort();
 
+  const calWorkDaysByYm: Record<string, number> = {};
+  const fCalMp = resolveExactFile(INPUT_DIR, EXACT_FILES.calendar, false);
+  if (fCalMp) {
+    try {
+      const { records: calRecs } = loadCalendarRecords(fCalMp);
+      for (const c of calRecs) {
+        if (!c.date || c.date.length < 7) continue;
+        const ym = c.date.slice(0, 7);
+        calWorkDaysByYm[ym] = (calWorkDaysByYm[ym] || 0) + (c.is_working ? 1 : 0);
+      }
+    } catch (e) {
+      console.warn('[WARNING] Could not compute calendar working days in manpower payload:', e);
+    }
+  }
+
   return {
     available: dailyEvents.length > 0,
     folder_path: MANPOWER_DIR,
@@ -1518,7 +1533,7 @@ function buildManpowerPayload(defaultCutoffIso = '') {
     records: dailyEvents,
     employees: employeeList,
     requirements_by_month: reqByMonth,
-    working_days_by_month: { '2026-12': 27 },
+    working_days_by_month: Object.keys(calWorkDaysByYm).length ? calWorkDaysByYm : { '2026-12': 27 },
   };
 }
 
@@ -1656,59 +1671,81 @@ export function buildStrictData() {
   const crmDailyPlanMap = crmFull.daily_plan_map;
   const crmPartMetaMap = crmFull.part_meta_map;
 
-  // F. Product Catalog
+  // F. Product Catalog (Reference Sheet = Production Plan.xlsx + Machining parts)
   const mb51TotalByPart: Record<string, number> = {};
   mb51Rows.forEach((m) => {
     mb51TotalByPart[m.part] = (mb51TotalByPart[m.part] || 0.0) + m.qty;
   });
 
+  const machMasterParts = Object.keys(masterMap).filter((p) =>
+    String(masterMap[p]?.Minifactory || '').toLowerCase().includes('machining')
+  );
+  const machCrmParts = Object.keys(crmPartMetaMap).filter((p) =>
+    String(crmPartMetaMap[p]?.mf || '').toLowerCase().includes('machining')
+  );
+
   const candidateParts = Array.from(
     new Set([
       ...Object.keys(planPartMap),
-      ...Object.keys(crmPartMetaMap),
-      ...Object.keys(demandMonthMap),
-      ...Object.keys(mb51TotalByPart),
+      ...machMasterParts,
+      ...machCrmParts,
     ])
   ).sort();
 
   const productCatalog: any[] = [];
   const validPartLookup: Record<string, any> = {};
+  const missingPriceExceptions: any[] = [];
 
   for (const partNo of candidateParts) {
     const pInfo = planPartMap[partNo] || { Mini_Factory: '', Product_Name: '', Line: '', Total_Plan_Sheet_Qty: 0 };
     const cInfo = crmPartMetaMap[partNo] || {};
     const mInfo = masterMap[partNo] || { Description: '', Line: '', Minifactory: '' };
 
-    const mfCandidate = pInfo.Mini_Factory || cInfo.mf || demandMfMap[partNo] || mInfo.Minifactory || '';
+    const mfCandidate = pInfo.Mini_Factory || mInfo.Minifactory || demandMfMap[partNo] || cInfo.mf || '';
     if (!isValidMf(mfCandidate)) continue;
     const mf = mfCandidate.trim();
 
     const prodName =
       pInfo.Product_Name ||
-      cInfo.desc ||
-      demandDescMap[partNo] ||
-      priceDescMap[partNo] ||
       mInfo.Description ||
+      priceDescMap[partNo] ||
+      demandDescMap[partNo] ||
+      cInfo.desc ||
       mb51DescMap[partNo] ||
       partNo;
 
-    const totMonthPlanQ = Number(demandMonthMap[partNo] || 0.0);
     const sheetPlanQ = Number(pInfo.Total_Plan_Sheet_Qty || 0.0);
-    const crmAdjQ = Number(cInfo.tot_adj_plan || 0.0);
+    const demandQ = Number(demandMonthMap[partNo] || 0.0);
+    const totMonthPlanQ = demandQ > 0 ? demandQ : sheetPlanQ;
     const totActualQ = Number(mb51TotalByPart[partNo] || 0.0);
 
-    if (totMonthPlanQ <= 0 && sheetPlanQ <= 0 && crmAdjQ <= 0 && totActualQ <= 0) continue;
-
     const unitPrice = Number(priceMap[partNo] || 0.0);
+    const lineName = mInfo.Line || cInfo.line || pInfo.Line || mf;
+
+    // Exception Report: Part present in Production Plan / Machining without rate in Price.xlsx
+    if (!(partNo in priceMap) || unitPrice <= 0) {
+      missingPriceExceptions.push({
+        mf,
+        line: lineName,
+        part: partNo,
+        name: prodName,
+        prod_plan_qty: Number(sheetPlanQ.toFixed(2)),
+        demand_qty: Number(demandQ.toFixed(2)),
+        actual_qty: Number(totActualQ.toFixed(2)),
+        price_status: !(partNo in priceMap) ? 'Missing in Price.xlsx' : 'Zero / Invalid Rate (0.00)',
+      });
+    }
+
     const pObj = {
       key: `PART::${mf}::${partNo}`,
       mf,
-      line: mInfo.Line || cInfo.line || pInfo.Line || mf,
+      line: lineName,
       part: partNo,
       name: prodName,
       unit_price: Number(unitPrice.toFixed(4)),
       tot_month_plan_q: Number(totMonthPlanQ.toFixed(2)),
       tot_month_plan_v: Number((totMonthPlanQ * unitPrice).toFixed(2)),
+      sheet_total_plan_q: Number(sheetPlanQ.toFixed(2)),
     };
     productCatalog.push(pObj);
     validPartLookup[partNo] = pObj;
@@ -1733,51 +1770,15 @@ export function buildStrictData() {
     const [dStr, pStr] = dk.split('::');
     const shQ = Number(explicitDayPartMap[dk] || 0.0);
     const crmQ = Number(crmDailyPlanMap[dk] || 0.0);
-    const effQ = pStr in crmPartMetaMap ? crmQ : shQ;
     return {
       date: dStr,
       part: pStr,
-      plan_q: Number(effQ.toFixed(2)),
+      plan_q: Number(shQ.toFixed(2)),
       sheet_plan_q: Number(shQ.toFixed(2)),
       crm_plan_q: Number(crmQ.toFixed(2)),
       act_q: Number((actualDayPartMap[dk] || 0.0).toFixed(2)),
     };
   });
-
-  // Daily Executive Update Payload
-  const partDailyRecords: any[] = [];
-  const allDailyDates = Array.from(
-    new Set([
-      ...planRows.map((p) => p.date).filter(Boolean),
-      ...mb51Rows.map((m) => m.date).filter(Boolean),
-    ])
-  ).sort();
-
-  for (const dIso of allDailyDates) {
-    const dShort = formatIsoToShort(dIso, true);
-    for (const pObj of productCatalog) {
-      const dk = `${dIso}::${pObj.part}`;
-      const pQ = Number(explicitDayPartMap[dk] || 0.0);
-      const aQ = Number(actualDayPartMap[dk] || 0.0);
-      if (pQ === 0 && aQ === 0) continue;
-      const mfShort = normalizeMfShort(pObj.mf);
-      const isMach = mfShort === 'M/C';
-      const pr = isMach ? 0.0 : pObj.unit_price;
-      partDailyRecords.push({
-        date: dIso,
-        short: dShort,
-        mf: mfShort,
-        line: pObj.line,
-        part: pObj.part,
-        name: pObj.name,
-        price: pObj.unit_price,
-        plan_q: Number(pQ.toFixed(2)),
-        act_q: Number(aQ.toFixed(2)),
-        plan_v: Number((pQ * pr).toFixed(2)),
-        act_v: Number((aQ * pr).toFixed(2)),
-      });
-    }
-  }
 
   // Week parts for DEU Gantt
   const weekPartRows: any[] = [];
@@ -1834,6 +1835,95 @@ export function buildStrictData() {
     });
   });
 
+  // Daily Executive Update Payload
+  // Compute Machining (M/C) daily Prorata CRM Plan across working days in Calendar.xlsx
+  const mcProrataDayPartMap: Record<string, number> = {};
+  const workingCalDates = calRecords.filter((c) => Number(c.is_working) === 1).map((c) => c.date);
+  const totCalWorkDays = Math.max(1, workingCalDates.length);
+  if (weekPartRows.length && workingCalDates.length) {
+    const mcPartCrmTot: Record<string, number> = {};
+    for (const wp of weekPartRows) {
+      if (wp.mf === 'M/C') {
+        const ptId = String(wp.part);
+        mcPartCrmTot[ptId] = (mcPartCrmTot[ptId] || 0.0) + Number(wp.base_q || 0.0);
+      }
+    }
+    for (const [ptId, totCrmQ] of Object.entries(mcPartCrmTot)) {
+      if (totCrmQ <= 0) continue;
+      const dailyProrataQ = totCrmQ / totCalWorkDays;
+      for (const dIso of workingCalDates) {
+        const dk = `${dIso}::${ptId}`;
+        mcProrataDayPartMap[dk] = (mcProrataDayPartMap[dk] || 0.0) + dailyProrataQ;
+      }
+    }
+  }
+
+  const partDailyRecords: any[] = [];
+  const allDailyDates = Array.from(
+    new Set([
+      ...planRows.map((p) => p.date).filter(Boolean),
+      ...mb51Rows.map((m) => m.date).filter(Boolean),
+      ...workingCalDates,
+    ])
+  ).sort();
+
+  for (const dIso of allDailyDates) {
+    const dShort = formatIsoToShort(dIso, true);
+    for (const pObj of productCatalog) {
+      const dk = `${dIso}::${pObj.part}`;
+      const mfShort = normalizeMfShort(pObj.mf);
+      const isMach = mfShort === 'M/C';
+      const pQ = Number(explicitDayPartMap[dk] || 0.0) + (isMach ? Number(mcProrataDayPartMap[dk] || 0.0) : 0.0);
+      const aQ = Number(actualDayPartMap[dk] || 0.0);
+      if (pQ === 0 && aQ === 0) continue;
+      const pr = isMach ? 0.0 : pObj.unit_price;
+      partDailyRecords.push({
+        date: dIso,
+        short: dShort,
+        mf: mfShort,
+        line: pObj.line,
+        part: pObj.part,
+        name: pObj.name,
+        price: pObj.unit_price,
+        plan_q: Number(pQ.toFixed(2)),
+        act_q: Number(aQ.toFixed(2)),
+        plan_v: Number((pQ * pr).toFixed(2)),
+        act_v: Number((aQ * pr).toFixed(2)),
+      });
+    }
+  }
+
+  // Part-date MB51 actuals for CRM Weekly Gantt dynamic cutoff till selectedDate
+  const dateToWeekMap: Record<string, number> = {};
+  const calendarWeeksRows = calRecords.map((c) => {
+    const dayNum = parseInt((c.date || '').split('-')[2] || '1', 10) || 1;
+    const wNo = Number(c.week_no) > 0 ? Number(c.week_no) : Math.floor((dayNum - 1) / 7) + 1;
+    dateToWeekMap[c.date] = wNo;
+    return {
+      date: c.date,
+      short: c.short_date || formatIsoToShort(c.date, true),
+      day_num: dayNum,
+      week_no: wNo,
+      is_working: Number(c.is_working),
+    };
+  });
+
+  const crmDailyActAgg: Record<string, { date: string; week_no: number; part: string; act_q: number }> = {};
+  mb51Rows.forEach((m) => {
+    if (!m.date || !m.part) return;
+    const dayNum = parseInt(m.date.split('-')[2] || '1', 10) || 1;
+    const wNo = dateToWeekMap[m.date] || Math.floor((dayNum - 1) / 7) + 1;
+    const k = `${m.date}::${wNo}::${m.part}`;
+    if (!crmDailyActAgg[k]) {
+      crmDailyActAgg[k] = { date: m.date, week_no: wNo, part: m.part, act_q: 0.0 };
+    }
+    crmDailyActAgg[k].act_q += m.qty;
+  });
+  const crmDailyActRecords = Object.values(crmDailyActAgg).map((r) => ({
+    ...r,
+    act_q: Number(r.act_q.toFixed(2)),
+  }));
+
   const minifactories = Array.from(new Set(productCatalog.map((p) => p.mf).filter(isValidMf))).sort();
   const deviations = getDeviationsFromDb().filter((d) => isValidMf(d['Mini Factory']));
   const callouts = getCalloutsFromDb();
@@ -1875,7 +1965,10 @@ export function buildStrictData() {
       part_daily: partDailyRecords,
       weekly: weeklySummary,
       week_parts: weekPartRows,
+      crm_daily_act: crmDailyActRecords,
+      calendar_weeks: calendarWeeksRows,
     },
     manpower: manpowerPayload,
+    missing_price_exceptions: missingPriceExceptions,
   };
 }

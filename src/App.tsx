@@ -37,10 +37,10 @@ const DASHBOARD_MARKUP = `
         </select>
 
         <span class="ctrl-lbl">Target Src:</span>
-        <select id="sel-target-src" class="slicer" onchange="onFilterChange()" title="Switch between CRM Rollover Plan (CB + Carryover) and Production Plan.xlsx">
-          <option value="AUTO">Auto (CRM Rollover)</option>
+        <select id="sel-target-src" class="slicer" onchange="onFilterChange()" title="Reference sheet for Production Plan vs Actual (Production Plan.xlsx)">
+          <option value="SHEET" selected>Prod Plan Sheet</option>
+          <option value="AUTO">Auto (Prod Plan)</option>
           <option value="CRM">CRM Rollover Only</option>
-          <option value="SHEET">Prod Plan Sheet</option>
         </select>
 
         <span class="ctrl-lbl">Scale:</span>
@@ -73,6 +73,7 @@ const DASHBOARD_MARKUP = `
         <button class="tab-btn rmpm-tab" onclick="switchTab('rmpm', this)">5. RMPM Monitoring</button>
         <button class="tab-btn" style="border-left:3px solid var(--green);" onclick="switchTab('crm', this)">6. CRM Weekly Rollover Plan</button>
         <button class="tab-btn" style="border-left:3px solid var(--cyan);" onclick="switchTab('manpower', this)">7. Manpower &amp; Absenteeism</button>
+        <button class="tab-btn" id="btn-tab-missing-price" style="border-left:3px solid var(--red);" onclick="switchTab('missing-price', this)">8. Missing Price Exception</button>
       </div>
 
       <div class="inline-subtabs" id="rmpm-inline-subtabs">
@@ -84,7 +85,7 @@ const DASHBOARD_MARKUP = `
   </header>
 
   <!-- 2. 6-CARD EXECUTIVE KPI RIBBON -->
-  <section class="kpi-ribbon" id="kpi-ribbon-box">
+  <section class="kpi-ribbon hidden-kpi" id="kpi-ribbon-box">
     <div class="kpi-card">
       <div class="kpi-head"><span>1. Selected Date Plan</span><span class="pill blue" id="kpi-sel-date-pill">--</span></div>
       <div class="kpi-main" id="kpi-day-plan-qty">--</div>
@@ -261,12 +262,17 @@ const DASHBOARD_MARKUP = `
             <span class="collapse-icon">▾</span>
             <span class="panel-title" id="parts-hdr-title">Product-Wise Day &amp; Cumulative Plan vs Actual (Quantity &amp; Price.xlsx Value)</span>
           </div>
-          <div class="panel-tools">
-            <button class="btn-xs drill-btn" onclick="drillUpAction()">⬆ Drill Up to Executive Summary II</button>
-            <button class="btn-xs active" id="flt-all" onclick="setPartStatusFilter('ALL', this)">All Products</button>
-            <button class="btn-xs" id="flt-day-act" onclick="setPartStatusFilter('DAY_ACT', this)">Selected Day Active</button>
+          <div class="panel-tools" style="position:relative;">
+            <button class="btn-xs drill-btn" onclick="drillUpAction()">⬆ Drill Up</button>
+            <button class="btn-xs active" id="flt-day-act" onclick="setPartStatusFilter('DAY_ACT', this)" title="Show products where Selected Date Plan > 1 or Actual > 1">Selected Day Active (&gt;1)</button>
+            <button class="btn-xs" id="flt-mtd" onclick="setPartStatusFilter('MTD', this)" title="Show products where Cumulative Plan > 1 or Cumulative Actual > 1">MTD Active (&gt;1)</button>
+            <button class="btn-xs" id="flt-all" onclick="setPartStatusFilter('ALL', this)">All Products</button>
             <button class="btn-xs" id="flt-gap" onclick="setPartStatusFilter('GAP', this)">Lagging (Delta &lt; 0)</button>
             <button class="btn-xs" id="flt-4m" onclick="setPartStatusFilter('LOGGED', this)">Has 4M Issue</button>
+            <div style="position:relative;display:inline-block;">
+              <button class="btn-xs" id="btn-parts-col-picker" onclick="togglePartsColPicker(event)" title="Show / Hide Columns">⚙️ Columns ▾</button>
+              <div id="parts-col-picker-menu" style="display:none;position:fixed;z-index:999;background:var(--bg-panel);border:1.5px solid var(--blue);border-radius:6px;padding:8px 10px;box-shadow:0 12px 30px rgba(0,0,0,0.35);min-width:210px;max-height:340px;overflow-y:auto;"></div>
+            </div>
             <input type="text" id="inp-part-search" class="search-inp" placeholder="Search Product / Issue..." oninput="renderAll()" />
             <button class="btn-popout" onclick="openTablePopout('tbl-parts', 'Product-Wise Day & Cumulative Plan vs Actual')">⤢ Popout</button>
             <button class="btn-xs" onclick="exportTableCSV('tbl-parts', 'Product_Day_and_Cumm_Report.csv')">Export CSV</button>
@@ -286,7 +292,7 @@ const DASHBOARD_MARKUP = `
 
     <!-- ================= TAB 4: 4M DEVIATION, ESCALATION & RECOVERABILITY REGISTER ================= -->
     <div id="view-4m" class="view-pane">
-      <div class="dual-half-grid">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
         <div class="panel" id="pnl-4m-chart">
           <div class="panel-header">
             <div class="panel-title-wrap" onclick="togglePanel('pnl-4m-chart')">
@@ -295,41 +301,53 @@ const DASHBOARD_MARKUP = `
             </div>
           </div>
           <div class="panel-body">
-            <div id="chart-4m-split" style="height:300px;"></div>
+            <div id="chart-4m-split" style="height:155px;"></div>
           </div>
         </div>
 
-        <div class="panel" id="pnl-4m-table">
+        <div class="panel" id="pnl-combined-mf-delta">
           <div class="panel-header">
-            <div class="panel-title-wrap" onclick="togglePanel('pnl-4m-table')">
+            <div class="panel-title-wrap" onclick="togglePanel('pnl-combined-mf-delta')">
               <span class="collapse-icon">▾</span>
-              <span class="panel-title">All Logged 4M Deviation &amp; Escalation Entries</span>
-            </div>
-            <div class="panel-tools">
-              <button class="btn-xs drill-btn" onclick="drillUpAction()">⬆ Drill Up</button>
-              <select id="sel-4m-filter" class="slicer" onchange="renderAll()">
-                <option value="ALL">All 4M Categories</option>
-                <option value="Man">Man</option>
-                <option value="Machine">Machine</option>
-                <option value="Material">Material</option>
-                <option value="Method">Method</option>
-              </select>
-              <select id="sel-rec-filter" class="slicer" onchange="renderAll()">
-                <option value="ALL">Recoverable: All</option>
-                <option value="Yes">Recoverable: Yes</option>
-                <option value="No">Recoverable: No</option>
-              </select>
-              <button class="btn-popout" onclick="openTablePopout('tbl-4m', '4M Deviation & Escalation Register')">⤢ Popout</button>
-              <button class="btn-xs" onclick="exportTableCSV('tbl-4m', 'Executive_4M_Action_Register.csv')">Export CSV</button>
+              <span class="panel-title">Combined MiniFactories Cumulative Delta (Qty &amp; Value)</span>
             </div>
           </div>
           <div class="panel-body">
-            <div class="table-wrap" style="max-height:68vh;">
-              <table class="data-grid" id="tbl-4m">
-                <thead id="th-4m"></thead>
-                <tbody id="tb-4m"></tbody>
-              </table>
-            </div>
+            <div id="chart-combined-mf-delta" style="height:155px;padding:8px 12px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" id="pnl-4m-table">
+        <div class="panel-header">
+          <div class="panel-title-wrap" onclick="togglePanel('pnl-4m-table')">
+            <span class="collapse-icon">▾</span>
+            <span class="panel-title">All Logged 4M Deviation &amp; Escalation Entries</span>
+          </div>
+          <div class="panel-tools">
+            <button class="btn-xs drill-btn" onclick="drillUpAction()">⬆ Drill Up</button>
+            <select id="sel-4m-filter" class="slicer" onchange="renderAll()">
+              <option value="ALL">All 4M Categories</option>
+              <option value="Man">Man</option>
+              <option value="Machine">Machine</option>
+              <option value="Material">Material</option>
+              <option value="Method">Method</option>
+            </select>
+            <select id="sel-rec-filter" class="slicer" onchange="renderAll()">
+              <option value="ALL">Recoverable: All</option>
+              <option value="Yes">Recoverable: Yes</option>
+              <option value="No">Recoverable: No</option>
+            </select>
+            <button class="btn-popout" onclick="openTablePopout('tbl-4m', '4M Deviation & Escalation Register')">⤢ Popout</button>
+            <button class="btn-xs" onclick="exportTableCSV('tbl-4m', 'Executive_4M_Action_Register.csv')">Export CSV</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:58vh;">
+            <table class="data-grid" id="tbl-4m">
+              <thead id="th-4m"></thead>
+              <tbody id="tb-4m"></tbody>
+            </table>
           </div>
         </div>
       </div>
@@ -522,12 +540,17 @@ const DASHBOARD_MARKUP = `
           <button class="btn-xs active" id="btn-deu-val" onclick="setDEUUnit('VAL')">Value (INR)</button>
           <button class="btn-xs" id="btn-deu-qty" onclick="setDEUUnit('QTY')">Quantity (Nos)</button>
 
+          <span class="ctrl-lbl" style="margin-left:6px;">Weekly Plan:</span>
+          <button class="btn-xs" id="btn-crm-sync-orig" onclick="setCRMSyncMode('ORIGINAL')" title="Original CRM Weekly Rollover Plan">CRM Original</button>
+          <button class="btn-xs active" id="btn-crm-sync-prod" onclick="setCRMSyncMode('PROD_SYNC')" title="Default: Sync completed/active week with Production Plan &amp; rollover delta into next week without exceeding monthly plan">Prod-Synced Rollover</button>
+
           <span class="ctrl-lbl" style="margin-left:6px;">Display:</span>
           <button class="btn-xs active" id="btn-deu-both" onclick="setDEUViewMode('BOTH')">Both</button>
           <button class="btn-xs" id="btn-deu-graph" onclick="setDEUViewMode('GRAPH')">Graph</button>
           <button class="btn-xs" id="btn-deu-table" onclick="setDEUViewMode('TABLE')">Tabular</button>
 
           <button class="tool-btn snap-btn" style="margin-left:6px;" onclick="downloadDailyExecSnapshotImage()" title="Download High-Res PNG Snapshot (No KPI)">📸 Daily Exec Snapshot</button>
+          <button class="tool-btn snap-btn" style="margin-left:4px;background:linear-gradient(135deg,#0f766e,#059669);border-color:#065f46;" onclick="generateExecutivePresentation()" title="Generate Executive PowerPoint Presentation">📊 Create Presentation</button>
         </div>
       </div>
 
@@ -697,7 +720,6 @@ const DASHBOARD_MARKUP = `
               <thead>
                 <tr>
                   <th>Mini Factory</th>
-                  <th class="num">Date Delta (Qty)</th>
                   <th class="num">Cumm Delta (Qty)</th>
                   <th class="num">Cumm Delta Val</th>
                   <th class="center">4M Category</th>
@@ -711,6 +733,41 @@ const DASHBOARD_MARKUP = `
                 </tr>
               </thead>
               <tbody id="tb-deu-4m-strip"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ROW 4: SEPARATE MINIFACTORY-WISE PRODUCT LEVEL DELTA (TOP 8 BY DATE DELTA VALUE) -->
+      <div class="panel" id="pnl-deu-prod-delta">
+        <div class="panel-header">
+          <div class="panel-title-wrap" onclick="togglePanel('pnl-deu-prod-delta')">
+            <span class="collapse-icon">▾</span>
+            <span class="panel-title">MiniFactory-Wise Product Level Delta — Top 8 Products by Date Delta Value (Unit: Qty &amp; Value)</span>
+          </div>
+          <div class="panel-tools">
+            <button class="btn-popout" onclick="openTablePopout('tbl-deu-prod-delta', 'MiniFactory-Wise Product Level Delta (Top 8 by Date Delta Value)')">⤢ Popout</button>
+            <button class="btn-xs" onclick="exportTableCSV('tbl-deu-prod-delta', 'Product_Level_Top8_Delta.csv')">CSV</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:290px;">
+            <table class="data-grid" id="tbl-deu-prod-delta">
+              <thead>
+                <tr>
+                  <th>MF</th>
+                  <th>Product No.</th>
+                  <th>Product Name</th>
+                  <th class="num">Day Plan (Qty)</th>
+                  <th class="num">Day Actual (Qty)</th>
+                  <th class="num">Date Delta (Qty)</th>
+                  <th class="num">Date Delta Value</th>
+                  <th class="num">Cumm Delta (Qty)</th>
+                  <th>4M / Action</th>
+                  <th class="center">Input</th>
+                </tr>
+              </thead>
+              <tbody id="tb-deu-prod-delta"></tbody>
             </table>
           </div>
         </div>
@@ -751,7 +808,7 @@ const DASHBOARD_MARKUP = `
         </div>
       </div>
 
-      <div class="kpi-ribbon" id="mp-kpi-ribbon" style="padding:0;">
+      <div class="kpi-ribbon hidden-kpi" id="mp-kpi-ribbon" style="padding:0;">
         <div class="kpi-card">
           <div class="kpi-head"><span>Selected Date Plan vs Present</span><span class="pill blue" id="mp-kpi-day-lbl">--</span></div>
           <div class="kpi-main" id="mp-kpi-day-pres">--</div>
@@ -929,6 +986,45 @@ const DASHBOARD_MARKUP = `
       </div>
     </div>
 
+    <!-- ================= TAB 8: MISSING PRICE EXCEPTION REPORT ================= -->
+    <div id="view-missing-price" class="view-pane">
+      <div class="panel" id="pnl-missing-price">
+        <div class="panel-header">
+          <div class="panel-title-wrap" onclick="togglePanel('pnl-missing-price')">
+            <span class="collapse-icon">▾</span>
+            <span class="panel-title" id="missing-price-title">Exception Report — Parts in Production Plan.xlsx Without Rate in Price.xlsx</span>
+          </div>
+          <div class="panel-tools">
+            <span class="pill red" id="missing-price-badge">0 Exceptions</span>
+            <input type="text" id="inp-mp-exc-search" class="search-inp" placeholder="Search Part / MF / Name..." oninput="renderMissingPriceTab()" />
+            <button class="btn-popout" onclick="openTablePopout('tbl-missing-price', 'Missing Price Exception Report (Production Plan vs Price.xlsx)')">⤢ Popout</button>
+            <button class="btn-xs" onclick="exportTableCSV('tbl-missing-price', 'Missing_Price_Exception_Report.csv')">Export CSV</button>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:72vh;">
+            <table class="data-grid" id="tbl-missing-price">
+              <thead>
+                <tr>
+                  <th class="center" style="width:50px;">#</th>
+                  <th>Mini Factory</th>
+                  <th>Line</th>
+                  <th>Product Number</th>
+                  <th>Product Name</th>
+                  <th class="num">Prod Plan Qty</th>
+                  <th class="num">Demand Qty</th>
+                  <th class="num">Actual Qty (101/102)</th>
+                  <th class="center">Exception Status</th>
+                </tr>
+              </thead>
+              <tbody id="tb-missing-price"></tbody>
+              <tfoot id="tf-missing-price"></tfoot>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
   </main>
 
   <!-- FOOTER NOTE -->
@@ -1015,12 +1111,22 @@ const DASHBOARD_MARKUP = `
           <input type="text" id="m-mf" class="f-inp" readonly />
         </div>
         <div>
-          <label class="f-lbl">Product Number</label>
-          <input type="text" id="m-part" class="f-inp" readonly />
+          <label class="f-lbl">Scope (All Products vs Specific Product)</label>
+          <select id="m-scope" class="f-inp" onchange="on4MScopeChange()">
+            <option value="ALL">All Products (Common Issue — e.g., Power Failure)</option>
+            <option value="PART">Specific Product Number</option>
+          </select>
         </div>
-        <div class="full">
-          <label class="f-lbl">Product Name / Scope</label>
-          <input type="text" id="m-name" class="f-inp" readonly />
+        <div>
+          <label class="f-lbl">Product Number</label>
+          <select id="m-part-sel" class="f-inp" onchange="on4MPartSelectChange()">
+            <option value="ALL">ALL (All Products)</option>
+          </select>
+          <input type="hidden" id="m-part" />
+        </div>
+        <div>
+          <label class="f-lbl">Product Name (Separate Field)</label>
+          <input type="text" id="m-name" class="f-inp" placeholder="All Products (Common) or Product Name" />
         </div>
         <div>
           <label class="f-lbl">4M Category (Man / Machine / Material / Method)</label>

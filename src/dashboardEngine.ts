@@ -21,18 +21,19 @@ export async function bootDashboardEngine() {
     selectedDate: "",
     mf: "ALL",
     line: "ALL",
-    targetSrc: "AUTO",
+    targetSrc: "SHEET",
     planMode: "BOTH",
     scale: "M",
     graphUnit: "VAL",
     graphSeries: "BOTH",
-    kpiHidden: false,
-    partFilter: "ALL",
+    kpiHidden: true,
+    partFilter: "DAY_ACT",
     redHighlighter: false,
     rmpmWeek: "ALL",
     deuUnit: "VAL",
     deuViewMode: "BOTH",
     plantChartMode: "CUMM",
+    crmSyncMode: "PROD_SYNC",
     popoutUnit: "VAL",
     popoutCtx: null,
     mpDisplay: "BOTH",
@@ -40,6 +41,24 @@ export async function bootDashboardEngine() {
     mpGraphVisible: true,
     mpYear: "",
     mpMonth: "",
+    partsCols: {
+      add4m: true,
+      mf: true,
+      part: true,
+      name: true,
+      unit_price: true,
+      tot_month_plan_q: true,
+      day_plan_q: true,
+      day_act_q: true,
+      cumm_plan_q: true,
+      prorata_q: true,
+      cumm_act_q: true,
+      delta_cumm_q: true,
+      cumm_act_v: true,
+      delta_cumm_v: true,
+      ach_cumm_pct: true,
+      dev_notes: true,
+    },
     sort: {
       qty: { col: "tot_month_plan_q", dir: "desc" },
       val: { col: "tot_month_plan_v", dir: "desc" },
@@ -1303,7 +1322,10 @@ export async function bootDashboardEngine() {
     STATE.line = "ALL";
     STATE.planMode = "BOTH";
     STATE.scale = "M";
-    STATE.partFilter = "ALL";
+    STATE.partFilter = "DAY_ACT";
+    document.querySelectorAll("#view-parts .panel-tools .btn-xs").forEach((b: any) => {
+      if (b.id && b.id.startsWith("flt-")) b.classList.toggle("active", b.id === "flt-day-act");
+    });
     STATE.graphSeries = "BOTH";
     STATE.rmpmWeek = "ALL";
     setGraphSeries("BOTH");
@@ -1336,6 +1358,7 @@ export async function bootDashboardEngine() {
     renderCRMTab();
     renderDailyExecutiveUpdate();
     renderManpowerTab();
+    renderMissingPriceTab();
   }
 
   function toggleCalloutDrawer() {
@@ -1443,6 +1466,13 @@ export async function bootDashboardEngine() {
     STATE.deuUnit = u;
     document.getElementById("btn-deu-val")?.classList.toggle("active", u === "VAL");
     document.getElementById("btn-deu-qty")?.classList.toggle("active", u === "QTY");
+    renderDailyExecutiveUpdate();
+  }
+
+  function setCRMSyncMode(mode: string) {
+    STATE.crmSyncMode = mode;
+    document.getElementById("btn-crm-sync-orig")?.classList.toggle("active", mode === "ORIG");
+    document.getElementById("btn-crm-sync-prod")?.classList.toggle("active", mode === "PROD_SYNC");
     renderDailyExecutiveUpdate();
   }
 
@@ -1859,7 +1889,114 @@ export async function bootDashboardEngine() {
       g.base_q += r.base_q; g.rollover_q += r.rollover_q; g.plan_q += r.plan_q; g.act_q += r.act_q;
       g.base_v += r.base_v; g.rollover_v += r.rollover_v; g.plan_v += r.plan_v; g.act_v += r.act_v;
     });
-    const wRows = Object.values(wkAggMap).sort((a: any, b: any) => a.week_no - b.week_no);
+    let wRows = Object.values(wkAggMap).sort((a: any, b: any) => a.week_no - b.week_no);
+
+    if (STATE.crmSyncMode === "PROD_SYNC" && wRows.length > 0) {
+      const prodWkMap: Record<number, { plan_q: number; plan_v: number; act_q: number; act_v: number }> = {};
+      const lastDateOfWeek: Record<number, string> = {};
+      (DATA.meta?.calendar || []).forEach((c: any) => {
+        const wNo = Number(c.week_no || 1);
+        if (!lastDateOfWeek[wNo] || c.date > lastDateOfWeek[wNo]) {
+          lastDateOfWeek[wNo] = c.date;
+        }
+      });
+
+      (deu.part_daily || []).forEach((r: any) => {
+        if (!matchesMFAndLine(r.mf, r.line)) return;
+        if (selDate && r.date > selDate) return;
+        const wNo = (CAL_MAP[r.date] && Number(CAL_MAP[r.date].week_no)) || 1;
+        if (!prodWkMap[wNo]) prodWkMap[wNo] = { plan_q: 0, plan_v: 0, act_q: 0, act_v: 0 };
+        prodWkMap[wNo].plan_q += Number(r.plan_q || 0);
+        prodWkMap[wNo].plan_v += Number(r.plan_v || 0);
+        prodWkMap[wNo].act_q += Number(r.act_q || 0);
+        prodWkMap[wNo].act_v += Number(r.act_v || 0);
+      });
+
+      const activeWkNo = (selDate && CAL_MAP[selDate]) ? Number(CAL_MAP[selDate].week_no || 1) : 1;
+      const lastCompletedWkNo = (selDate && lastDateOfWeek[activeWkNo] && selDate >= lastDateOfWeek[activeWkNo])
+        ? activeWkNo
+        : Math.max(0, activeWkNo - 1);
+
+      const monthCapQ = wRows.reduce((s: number, r: any) => s + r.base_q, 0);
+      const monthCapV = wRows.reduce((s: number, r: any) => s + r.base_v, 0);
+
+      wRows = wRows.map((r: any) => ({ ...r }));
+
+      let carryQ = 0;
+      let carryV = 0;
+      for (let i = 0; i < wRows.length; i++) {
+        const r = wRows[i];
+        const wNo = Number(r.week_no);
+        if (wNo <= lastCompletedWkNo) {
+          const pWk = prodWkMap[wNo] || { plan_q: r.base_q, plan_v: r.base_v, act_q: r.act_q, act_v: r.act_v };
+          r.base_q = pWk.plan_q;
+          r.base_v = pWk.plan_v;
+          r.rollover_q = carryQ;
+          r.rollover_v = carryV;
+          r.plan_q = r.base_q + r.rollover_q;
+          r.plan_v = r.base_v + r.rollover_v;
+          r.act_q = pWk.act_q;
+          r.act_v = pWk.act_v;
+          carryQ = Math.max(0, r.plan_q - r.act_q);
+          carryV = Math.max(0, r.plan_v - r.act_v);
+        } else if (wNo === lastCompletedWkNo + 1) {
+          const pWkAct = prodWkMap[wNo] || { act_q: 0, act_v: 0 };
+          r.rollover_q = carryQ;
+          r.rollover_v = carryV;
+          r.plan_q = r.base_q + r.rollover_q;
+          r.plan_v = r.base_v + r.rollover_v;
+          r.act_q = pWkAct.act_q;
+          r.act_v = pWkAct.act_v;
+          carryQ = 0;
+          carryV = 0;
+        } else {
+          r.rollover_q = 0;
+          r.rollover_v = 0;
+          r.plan_q = r.base_q;
+          r.plan_v = r.base_v;
+          r.act_q = 0;
+          r.act_v = 0;
+        }
+      }
+
+      const sumAdjQ = wRows.reduce((s: number, r: any) => s + r.plan_q, 0);
+      let diffQ = sumAdjQ - monthCapQ;
+      if (Math.abs(diffQ) > 0.001) {
+        for (let i = wRows.length - 1; i >= 0 && Math.abs(diffQ) > 0.001; i--) {
+          if (Number(wRows[i].week_no) > lastCompletedWkNo + 1) {
+            if (diffQ > 0) {
+              const trim = Math.min(wRows[i].base_q, diffQ);
+              wRows[i].base_q = Math.max(0, wRows[i].base_q - trim);
+              wRows[i].plan_q = wRows[i].base_q + wRows[i].rollover_q;
+              diffQ -= trim;
+            } else {
+              wRows[i].base_q += Math.abs(diffQ);
+              wRows[i].plan_q = wRows[i].base_q + wRows[i].rollover_q;
+              diffQ = 0;
+            }
+          }
+        }
+      }
+
+      const sumAdjV = wRows.reduce((s: number, r: any) => s + r.plan_v, 0);
+      let diffV = sumAdjV - monthCapV;
+      if (Math.abs(diffV) > 0.001) {
+        for (let i = wRows.length - 1; i >= 0 && Math.abs(diffV) > 0.001; i--) {
+          if (Number(wRows[i].week_no) > lastCompletedWkNo + 1) {
+            if (diffV > 0) {
+              const trimV = Math.min(wRows[i].base_v, diffV);
+              wRows[i].base_v = Math.max(0, wRows[i].base_v - trimV);
+              wRows[i].plan_v = wRows[i].base_v + wRows[i].rollover_v;
+              diffV -= trimV;
+            } else {
+              wRows[i].base_v += Math.abs(diffV);
+              wRows[i].plan_v = wRows[i].base_v + wRows[i].rollover_v;
+              diffV = 0;
+            }
+          }
+        }
+      }
+    }
 
     const tbW = document.getElementById("tb-deu-week");
     const tfW = document.getElementById("tf-deu-week");
@@ -2004,14 +2141,16 @@ export async function bootDashboardEngine() {
     if (tb4m) {
       tb4m.innerHTML = "";
       mfSummaryList.forEach((g: any) => {
-        const mfDevs = DEV_LIST.filter(d => d["Mini Factory"] === g.mf);
+        const mfDevs = DEV_LIST.filter(d =>
+          d["Mini Factory"] === g.mf &&
+          (!d["Product Number"] || d["Product Number"] === "ALL" || d["Level"] === "MF")
+        );
         const mfKey = `MF::${g.mf}::ALL`;
 
         if (mfDevs.length === 0) {
           const tr = document.createElement("tr");
           tr.innerHTML = `
             <td style="font-weight:800">${escHtml(g.mf)}</td>
-            <td class="num" style="color:${g.delta_day_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700">${g.delta_day_q >= 0 ? '+' : ''}${fmtQty(g.delta_day_q)}</td>
             <td class="num" style="color:${g.delta_cumm_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${g.delta_cumm_q >= 0 ? '+' : ''}${fmtQty(g.delta_cumm_q)}</td>
             <td class="num" style="color:${g.delta_cumm_v >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${g.is_machining ? '--' : ((g.delta_cumm_v >= 0 ? '+' : '') + fmtVal(g.delta_cumm_v))}</td>
             <td class="center">--</td>
@@ -2044,7 +2183,6 @@ export async function bootDashboardEngine() {
             const tr = document.createElement("tr");
             tr.innerHTML = `
               <td style="font-weight:800">${idx === 0 ? escHtml(g.mf) : `<span style="color:var(--text-muted)">↳ ${escHtml(g.mf)} (#${idx + 1})</span>`}</td>
-              <td class="num" style="color:${g.delta_day_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:700">${idx === 0 ? ((g.delta_day_q >= 0 ? '+' : '') + fmtQty(g.delta_day_q)) : ''}</td>
               <td class="num" style="color:${g.delta_cumm_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${idx === 0 ? ((g.delta_cumm_q >= 0 ? '+' : '') + fmtQty(g.delta_cumm_q)) : ''}</td>
               <td class="num" style="color:${g.delta_cumm_v >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${idx === 0 ? (g.is_machining ? '--' : ((g.delta_cumm_v >= 0 ? '+' : '') + fmtVal(g.delta_cumm_v))) : ''}</td>
               <td class="center">${m4Badge}</td>
@@ -2064,6 +2202,32 @@ export async function bootDashboardEngine() {
         }
       });
     }
+
+    const tbProdD = document.getElementById("tb-deu-prod-delta");
+    if (tbProdD) {
+      const top8Prod = [...filteredParts]
+        .sort((a: any, b: any) => a.delta_day_v - b.delta_day_v || a.delta_day_q - b.delta_day_q)
+        .slice(0, 8);
+      tbProdD.innerHTML = top8Prod.map((p: any) => {
+        const pDev = (p.devs && p.devs[0])
+          ? `<span class="m4-badge m4-${escHtml(p.devs[0]["4M Category"] || "Machine")}">${escHtml(p.devs[0]["4M Category"] || "")}</span> ${escHtml(p.devs[0]["Issues"] || p.devs[0]["Action Taken"] || "")}`
+          : `<span style="color:var(--text-muted)">--</span>`;
+        return `
+          <tr>
+            <td style="font-weight:800">${escHtml(p.mf)}</td>
+            <td style="font-weight:800;color:var(--blue)">${escHtml(p.part)}</td>
+            <td>${escHtml(p.name)}</td>
+            <td class="num">${fmtQty(p.day_plan_q)}</td>
+            <td class="num" style="color:var(--green);font-weight:700">${fmtQty(p.day_act_q)}</td>
+            <td class="num" style="color:${p.delta_day_q < 0 ? 'var(--red)' : 'var(--green)'};font-weight:800">${p.delta_day_q >= 0 ? '+' : ''}${fmtQty(p.delta_day_q)}</td>
+            <td class="num" style="color:${p.delta_day_v < 0 ? 'var(--red)' : 'var(--green)'};font-weight:800">${p.is_machining ? '--' : ((p.delta_day_v >= 0 ? '+' : '') + fmtVal(p.delta_day_v))}</td>
+            <td class="num" style="color:${p.delta_cumm_q < 0 ? 'var(--red)' : 'var(--green)'};font-weight:800">${p.delta_cumm_q >= 0 ? '+' : ''}${fmtQty(p.delta_cumm_q)}</td>
+            <td class="wrap-cell">${pDev}</td>
+            <td class="center"><button class="btn-log" onclick="openNew4MModal('${p.key.replace(/'/g, "\\'")}', 'PART', '${p.mf.replace(/'/g, "\\'")}', '${p.part.replace(/'/g, "\\'")}', '${p.name.replace(/'/g, "\\'")}')">+4M</button></td>
+          </tr>
+        `;
+      }).join("");
+    }
   }
 
   function downloadDailyExecSnapshotImage() {
@@ -2075,30 +2239,28 @@ export async function bootDashboardEngine() {
       setDEUViewMode("BOTH");
     }
 
-    const W = 2000;
-    const halfW = (W - 60) / 2;
+    const W = 2400;
+    const halfW = (W - 72) / 2;
 
-    const svgIds = [
-      { id: "chart-deu-plant", title: "1A. PLANT LEVEL — CUMULATIVE PLAN, ACTUAL & DELTA", w: halfW - 12, h: 220 },
-      { id: "chart-deu-plant-daily", title: "1B. PLANT LEVEL — DAILY PLAN vs ACTUAL", w: halfW - 12, h: 220 },
-      { id: "chart-deu-week", title: "2. WEEK-WISE CRM ROLLOVER GANTT (BASE + ROLLOVER vs ACTUAL)", w: halfW - 12, h: 280 },
-      { id: "chart-deu-mf-M1", title: "3A. MF1 (M1) — DATE-WISE PLAN vs ACTUAL", w: halfW - 12, h: 245 },
-      { id: "chart-deu-mf-M2", title: "3B. MF2 (M2) — DATE-WISE PLAN vs ACTUAL", w: halfW - 12, h: 245 },
-      { id: "chart-deu-mf-M3", title: "3C. MF3 (M3) — DATE-WISE PLAN vs ACTUAL", w: halfW - 12, h: 245 },
-      { id: "chart-deu-mf-MC", title: "3D. MACHINING (M/C) — DATE-WISE PLAN vs ACTUAL (NOS)", w: halfW - 12, h: 245 },
-    ];
-
-    function svgToImage(selector: string, targetW: number, targetH: number): Promise<HTMLImageElement | null> {
+    function svgToHighResImage(selector: string, cardInnerW: number, cardInnerH: number): Promise<{ im: HTMLImageElement; aspect: number } | null> {
       return new Promise(resolve => {
         const el = document.querySelector("#" + selector + " svg") as SVGElement | null;
         if (!el) return resolve(null);
-        const origW = Number(el.getAttribute("width")) || el.clientWidth || targetW;
-        const origH = Number(el.getAttribute("height")) || el.clientHeight || targetH;
+        const vbAttr = (el.getAttribute("viewBox") || "").trim().split(/[\s,]+/);
+        const vbW = vbAttr.length === 4 ? Number(vbAttr[2]) : 0;
+        const vbH = vbAttr.length === 4 ? Number(vbAttr[3]) : 0;
+        const origW = vbW || Number(el.getAttribute("width")) || el.clientWidth || cardInnerW;
+        const origH = vbH || Number(el.getAttribute("height")) || el.clientHeight || cardInnerH;
+
+        const scaleFactor = 3.5;
+        const outPxW = Math.max(800, Math.round(origW * scaleFactor));
+        const outPxH = Math.max(300, Math.round(origH * scaleFactor));
+
         const clone = el.cloneNode(true) as SVGElement;
         clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
         clone.setAttribute("viewBox", `0 0 ${origW} ${origH}`);
-        clone.setAttribute("width", String(Math.round(targetW * 3)));
-        clone.setAttribute("height", String(Math.round(targetH * 3)));
+        clone.setAttribute("width", String(outPxW));
+        clone.setAttribute("height", String(outPxH));
         clone.setAttribute("preserveAspectRatio", "xMidYMid meet");
 
         const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
@@ -2111,10 +2273,14 @@ export async function bootDashboardEngine() {
 
         clone.querySelectorAll("text").forEach(t => {
           const curFill = t.getAttribute("fill") || "#0f172a";
-          t.setAttribute("fill", curFill.includes("var(--text-muted)") ? "#334155" : (curFill.includes("var(--text-main)") ? "#0f172a" : curFill));
-          t.setAttribute("font-family", "Arial, Helvetica, sans-serif");
+          if (curFill.includes("var(--text-muted)")) {
+            t.setAttribute("fill", "#334155");
+          } else if (curFill.includes("var(--text-main)")) {
+            t.setAttribute("fill", "#0f172a");
+          }
+          t.setAttribute("font-family", "Segoe UI, Arial, sans-serif");
           const curSz = parseFloat(t.getAttribute("font-size") || "10");
-          t.setAttribute("font-size", String(Math.max(9.5, curSz * 1.05)));
+          t.setAttribute("font-size", String(Math.max(10.5, curSz * 1.12)));
         });
 
         const markup = new XMLSerializer().serializeToString(clone)
@@ -2126,13 +2292,23 @@ export async function bootDashboardEngine() {
 
         const dataUri = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(markup);
         const im = new Image();
-        im.onload = () => resolve(im);
+        im.onload = () => resolve({ im, aspect: origW / Math.max(1, origH) });
         im.onerror = () => resolve(null);
         im.src = dataUri;
       });
     }
 
-    Promise.all(svgIds.map(s => svgToImage(s.id, s.w, s.h))).then(images => {
+    const cardSpecs = [
+      { id: "chart-deu-plant", title: "1A. PLANT LEVEL — CUMULATIVE PLAN, ACTUAL & DELTA", color: "#17365d" },
+      { id: "chart-deu-plant-daily", title: "1B. PLANT LEVEL — DAILY PLAN vs ACTUAL", color: "#0284c7" },
+      { id: "chart-deu-week", title: "2. WEEK-WISE CRM ROLLOVER GANTT (BASE + ROLLOVER vs ACTUAL)", color: "#0f766e" },
+      { id: "chart-deu-mf-M1", title: "3A. MF1 (M1) — DATE-WISE PLAN vs ACTUAL", color: "#1d4ed8" },
+      { id: "chart-deu-mf-M2", title: "3B. MF2 (M2) — DATE-WISE PLAN vs ACTUAL", color: "#059669" },
+      { id: "chart-deu-mf-M3", title: "3C. MF3 (M3) — DATE-WISE PLAN vs ACTUAL", color: "#7c3aed" },
+      { id: "chart-deu-mf-MC", title: "3D. MACHINING (M/C) — DATE-WISE PLAN vs ACTUAL (NOS)", color: "#d97706" },
+    ];
+
+    Promise.all(cardSpecs.map(c => svgToHighResImage(c.id, halfW - 24, 340))).then(imgEntries => {
       if (prevMode === "TABLE") setDEUViewMode("TABLE");
 
       const mfDeltaMap: Record<string, any> = {};
@@ -2158,7 +2334,7 @@ export async function bootDashboardEngine() {
 
       const mCanvas = document.createElement("canvas");
       const mCtx = mCanvas.getContext("2d")!;
-      mCtx.font = "13px Arial, sans-serif";
+      mCtx.font = "15px Segoe UI, Arial, sans-serif";
 
       const m4Rows: any[] = [];
       Object.values(mfDeltaMap).forEach((g: any) => {
@@ -2168,13 +2344,13 @@ export async function bootDashboardEngine() {
             mf: g.mf, dq: (g.dq >= 0 ? "+" : "") + fmtQty(g.dq),
             cq: (g.cq >= 0 ? "+" : "") + fmtQty(g.cq),
             cv: g.is_mach ? "--" : ((g.cv >= 0 ? "+" : "") + fmtVal(g.cv)),
-            cat: "--", iss: ["--"], act: ["--"], resp: "--", tgt: "--", rec: "--", esc: "--", rowH: 32,
+            cat: "--", iss: ["--"], act: ["--"], resp: "--", tgt: "--", rec: "--", esc: "--", rowH: 38,
           });
         } else {
           devs.forEach((d, idx) => {
-            const issL = wrapTxt(mCtx, d["Issues"] || "--", 420);
-            const actL = wrapTxt(mCtx, d["Action Taken"] || "--", 470);
-            const rH = Math.max(32, Math.max(issL.length, actL.length) * 18 + 14);
+            const issL = wrapTxt(mCtx, d["Issues"] || "--", 500);
+            const actL = wrapTxt(mCtx, d["Action Taken"] || "--", 560);
+            const rH = Math.max(38, Math.max(issL.length, actL.length) * 21 + 16);
             m4Rows.push({
               mf: idx === 0 ? g.mf : `↳ ${g.mf}`,
               dq: idx === 0 ? ((g.dq >= 0 ? "+" : "") + fmtQty(g.dq)) : "",
@@ -2189,24 +2365,26 @@ export async function bootDashboardEngine() {
       });
 
       const coRows = (CALLOUT_NOTES || []).map(n => {
-        const lines = wrapTxt(mCtx, `[${n.section}] ${n.text}`, W - 110);
-        return { lines, h: Math.max(24, lines.length * 16 + 8) };
+        const secTitle = CALLOUT_LABELS[n.section] || n.section;
+        const lines = wrapTxt(mCtx, `[${secTitle}] ${n.text}`, W - 120);
+        return { lines, h: Math.max(30, lines.length * 20 + 10) };
       });
-      const coBlockH = coRows.length ? (30 + coRows.reduce((a, b) => a + b.h, 0)) : 0;
+      const coBlockH = coRows.length ? (38 + coRows.reduce((a, b) => a + b.h, 0)) : 0;
 
-      const hdrH = 64;
-      const r1Y = hdrH + 14;
-      const r1H = 440;
-      const bannerY = r1Y + r1H + 14;
-      const mfRow1Y = bannerY + 34;
-      const mfCardH = 290;
-      const mfRow2Y = mfRow1Y + mfCardH + 12;
-      const m4StartY = mfRow2Y + mfCardH + 14;
-      const m4H = 60 + m4Rows.reduce((s, r) => s + r.rowH, 0);
-      const coStartY = m4StartY + m4H + 12;
-      const H = coStartY + coBlockH + 24;
+      const hdrH = 78;
+      const r1Y = hdrH + 18;
+      const plantPairH = 780;
+      const ganttH = plantPairH;
+      const bannerY = r1Y + plantPairH + 20;
+      const mfRow1Y = bannerY + 42;
+      const mfCardH = 420;
+      const mfRow2Y = mfRow1Y + mfCardH + 16;
+      const m4StartY = mfRow2Y + mfCardH + 20;
+      const m4H = 72 + m4Rows.reduce((s, r) => s + r.rowH, 0);
+      const coStartY = m4StartY + m4H + 16;
+      const H = coStartY + coBlockH + 30;
 
-      const dpr = 4;
+      const dpr = 3;
       const canvas = document.createElement("canvas");
       canvas.width = W * dpr;
       canvas.height = H * dpr;
@@ -2221,120 +2399,160 @@ export async function bootDashboardEngine() {
       ctx.fillStyle = "#17365d";
       ctx.fillRect(0, 0, W, hdrH);
       ctx.fillStyle = "#ffffff";
-      ctx.font = "bold 23px Arial, sans-serif";
-      ctx.fillText("DAILY EXECUTIVE UPDATE — PLANT, WEEK ROLLOVER & MINI FACTORY VIEW", 24, 31);
-      ctx.font = "13.5px Arial, sans-serif";
-      ctx.fillStyle = "#cbd5e1";
+      ctx.font = "bold 26px Segoe UI, Arial, sans-serif";
+      ctx.fillText("DAILY EXECUTIVE UPDATE — PLANT, WEEK ROLLOVER & MINI FACTORY VIEW", 28, 36);
+      ctx.font = "15px Segoe UI, Arial, sans-serif";
+      ctx.fillStyle = "#e2e8f0";
       const mfBannerLabel = STATE.mf === "ALL" ? "ALL MINI FACTORIES (MF1, MF2, MF3, Machining)" : `MINI FACTORY: ${STATE.mf}`;
       const lineBannerLabel = STATE.line === "ALL" ? "ALL LINES" : `LINE: ${STATE.line}`;
       ctx.fillText(
         `Selected Date: ${snap.displayDate}   |   ${mfBannerLabel}   |   ${lineBannerLabel}   |   Metric: ${STATE.deuUnit === "VAL" ? "Value (" + scaleUnitLabel() + ")" : "Quantity (Nos)"}   |   Working: ${snap.elapsedWorkDays}/${snap.totWorkDays} (${snap.prorataPct}%)`,
-        24, 52
+        28, 62
       );
 
-      function drawChartCard(x: number, y: number, cw: number, ch: number, title: string, im: HTMLImageElement | null, hdrColor = "#17365d", chartId = "") {
-        ctx.fillStyle = "#ffffff"; ctx.fillRect(x, y, cw, ch);
-        ctx.strokeStyle = "#cbd5e1"; ctx.lineWidth = 1.2; ctx.strokeRect(x, y, cw, ch);
-        ctx.fillStyle = hdrColor; ctx.fillRect(x, y, cw, 28);
-        ctx.fillStyle = "#ffffff"; ctx.font = "bold 12.5px Arial, sans-serif";
-        ctx.fillText(title, x + 12, y + 19);
-        const hooked = chartId ? (CALLOUT_NOTES || []).filter(n => n.section === chartId) : [];
-        const coStripH = hooked.length > 0 ? 24 : 0;
-        if (im) ctx.drawImage(im, x + 6, y + 30, cw - 12, ch - 34 - coStripH);
+      function drawChartCard(x: number, y: number, cw: number, ch: number, spec: { id: string; title: string; color: string }, entry: { im: HTMLImageElement; aspect: number } | null) {
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(x, y, cw, ch);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(x, y, cw, ch);
+
+        const hdrBarH = 34;
+        ctx.fillStyle = spec.color;
+        ctx.fillRect(x, y, cw, hdrBarH);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 15px Segoe UI, Arial, sans-serif";
+        ctx.fillText(spec.title, x + 14, y + 22);
+
+        const hooked = (CALLOUT_NOTES || []).filter(n => n.section === spec.id);
+        const coStripH = hooked.length > 0 ? 30 : 0;
+
+        const bodyX = x + 10;
+        const bodyY = y + hdrBarH + 8;
+        const bodyW = cw - 20;
+        const bodyH = ch - hdrBarH - 16 - coStripH;
+
+        if (entry && entry.im) {
+          let drawW = bodyW;
+          let drawH = drawW / Math.max(0.2, entry.aspect);
+          if (drawH > bodyH) {
+            drawH = bodyH;
+            drawW = drawH * entry.aspect;
+          }
+          const dx = bodyX + (bodyW - drawW) / 2;
+          const dy = bodyY + (bodyH - drawH) / 2;
+          ctx.drawImage(entry.im, dx, dy, drawW, drawH);
+        }
+
         if (hooked.length > 0) {
           const coTxt = hooked.map(h => h.text).join(" | ");
           ctx.fillStyle = "#fff7ed";
-          ctx.fillRect(x + 6, y + ch - 26, cw - 12, 22);
+          ctx.fillRect(x + 10, y + ch - coStripH - 4, cw - 20, coStripH - 2);
           ctx.strokeStyle = "#ea580c";
-          ctx.strokeRect(x + 6, y + ch - 26, cw - 12, 22);
+          ctx.lineWidth = 1.2;
+          ctx.strokeRect(x + 10, y + ch - coStripH - 4, cw - 20, coStripH - 2);
           ctx.fillStyle = "#9a3412";
-          ctx.font = "bold 11px Arial, sans-serif";
-          ctx.fillText("📌 Callout: " + coTxt.slice(0, 125), x + 12, y + ch - 11);
+          ctx.font = "bold 13px Segoe UI, Arial, sans-serif";
+          ctx.fillText("📌 Callout: " + coTxt.slice(0, 150), x + 18, y + ch - 13);
         }
       }
 
-      const subCardH = Math.floor((r1H - 8) / 2);
-      drawChartCard(24, r1Y, halfW, subCardH, svgIds[0].title, images[0], "#17365d", svgIds[0].id);
-      drawChartCard(24, r1Y + subCardH + 8, halfW, subCardH, svgIds[1].title, images[1], "#0284c7", svgIds[1].id);
-      drawChartCard(24 + halfW + 12, r1Y, halfW, r1H, svgIds[2].title, images[2], "#0f766e", svgIds[2].id);
+      const subCardH = Math.floor((plantPairH - 12) / 2);
+      drawChartCard(28, r1Y, halfW, subCardH, cardSpecs[0], imgEntries[0]);
+      drawChartCard(28, r1Y + subCardH + 12, halfW, subCardH, cardSpecs[1], imgEntries[1]);
+      drawChartCard(28 + halfW + 16, r1Y, halfW, ganttH, cardSpecs[2], imgEntries[2]);
 
-      ctx.fillStyle = "#17365d"; ctx.fillRect(24, bannerY, W - 48, 28);
-      ctx.fillStyle = "#ffffff"; ctx.font = "bold 13.5px Arial, sans-serif";
-      ctx.fillText(`3. MINI FACTORY DATE-WISE PLAN vs ACTUAL  [${mfBannerLabel} • ${lineBannerLabel}]`, 36, bannerY + 19);
+      ctx.fillStyle = "#17365d";
+      ctx.fillRect(28, bannerY, W - 56, 34);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 16px Segoe UI, Arial, sans-serif";
+      ctx.fillText(`3. MINI FACTORY DATE-WISE PLAN vs ACTUAL  [${mfBannerLabel} • ${lineBannerLabel}]`, 42, bannerY + 23);
 
-      drawChartCard(24, mfRow1Y, halfW, mfCardH, svgIds[3].title, images[3], "#1d4ed8", svgIds[3].id);
-      drawChartCard(24 + halfW + 12, mfRow1Y, halfW, mfCardH, svgIds[4].title, images[4], "#059669", svgIds[4].id);
-      drawChartCard(24, mfRow2Y, halfW, mfCardH, svgIds[5].title, images[5], "#7c3aed", svgIds[5].id);
-      drawChartCard(24 + halfW + 12, mfRow2Y, halfW, mfCardH, svgIds[6].title, images[6], "#d97706", svgIds[6].id);
+      drawChartCard(28, mfRow1Y, halfW, mfCardH, cardSpecs[3], imgEntries[3]);
+      drawChartCard(28 + halfW + 16, mfRow1Y, halfW, mfCardH, cardSpecs[4], imgEntries[4]);
+      drawChartCard(28, mfRow2Y, halfW, mfCardH, cardSpecs[5], imgEntries[5]);
+      drawChartCard(28 + halfW + 16, mfRow2Y, halfW, mfCardH, cardSpecs[6], imgEntries[6]);
 
       let y4 = m4StartY;
-      const fullW = W - 48;
-      ctx.fillStyle = "#1e293b"; ctx.fillRect(24, y4, fullW, 30);
-      ctx.fillStyle = "#ffffff"; ctx.font = "bold 13.5px Arial, sans-serif";
-      ctx.fillText("MINI FACTORY 4M DEVIATION, ROOT CAUSE, ESCALATION & RECOVERABILITY REMARKS", 36, y4 + 20);
-      y4 += 30;
+      const fullW = W - 56;
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(28, y4, fullW, 34);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 15.5px Segoe UI, Arial, sans-serif";
+      ctx.fillText("MINI FACTORY 4M DEVIATION, ROOT CAUSE, ESCALATION & RECOVERABILITY REMARKS", 42, y4 + 22);
+      y4 += 34;
 
       const cols = [
-        { lbl: "Mini Factory", x: 24 },
-        { lbl: "Date Delta", x: 155 },
-        { lbl: "Cumm Delta", x: 265 },
-        { lbl: "Delta Val", x: 380 },
-        { lbl: "4M", x: 495 },
-        { lbl: "Issues (Root Cause)", x: 585 },
-        { lbl: "Action Taken", x: 1025 },
-        { lbl: "Responsible", x: 1515 },
-        { lbl: "Target Date", x: 1665 },
-        { lbl: "Rec.", x: 1785 },
-        { lbl: "Escalation", x: 1860 },
+        { lbl: "Mini Factory", x: 28 },
+        { lbl: "Date Delta", x: 185 },
+        { lbl: "Cumm Delta", x: 315 },
+        { lbl: "Delta Val", x: 450 },
+        { lbl: "4M", x: 585 },
+        { lbl: "Issues (Root Cause)", x: 695 },
+        { lbl: "Action Taken", x: 1215 },
+        { lbl: "Responsible", x: 1795 },
+        { lbl: "Target Date", x: 1975 },
+        { lbl: "Rec.", x: 2115 },
+        { lbl: "Escalation", x: 2205 },
       ];
-      ctx.fillStyle = "#e2e8f0"; ctx.fillRect(24, y4, fullW, 28);
-      ctx.fillStyle = "#0f172a"; ctx.font = "bold 12.5px Arial, sans-serif";
-      cols.forEach(c => ctx.fillText(c.lbl, c.x + 8, y4 + 19));
-      y4 += 28;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(28, y4, fullW, 32);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 14px Segoe UI, Arial, sans-serif";
+      cols.forEach(c => ctx.fillText(c.lbl, c.x + 10, y4 + 21));
+      y4 += 32;
 
       m4Rows.forEach((row, idx) => {
         ctx.fillStyle = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
-        ctx.fillRect(24, y4, fullW, row.rowH);
-        ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(24, y4, fullW, row.rowH);
+        ctx.fillRect(28, y4, fullW, row.rowH);
+        ctx.strokeStyle = "#cbd5e1";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(28, y4, fullW, row.rowH);
 
-        ctx.fillStyle = "#0f172a"; ctx.font = "bold 12.5px Arial, sans-serif";
-        ctx.fillText(row.mf, cols[0].x + 8, y4 + 20);
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "bold 14.5px Segoe UI, Arial, sans-serif";
+        ctx.fillText(row.mf, cols[0].x + 10, y4 + 24);
         ctx.fillStyle = row.dq.startsWith("-") ? "#dc2626" : "#059669";
-        ctx.fillText(row.dq, cols[1].x + 8, y4 + 20);
+        ctx.fillText(row.dq, cols[1].x + 10, y4 + 24);
         ctx.fillStyle = row.cq.startsWith("-") ? "#dc2626" : "#059669";
-        ctx.fillText(row.cq, cols[2].x + 8, y4 + 20);
+        ctx.fillText(row.cq, cols[2].x + 10, y4 + 24);
         ctx.fillStyle = row.cv.startsWith("-") ? "#dc2626" : "#059669";
-        ctx.fillText(row.cv, cols[3].x + 8, y4 + 20);
+        ctx.fillText(row.cv, cols[3].x + 10, y4 + 24);
 
         ctx.fillStyle = row.cat === "Machine" ? "#dc2626" : (row.cat === "Material" ? "#d97706" : "#2563eb");
-        ctx.fillText(row.cat, cols[4].x + 8, y4 + 20);
+        ctx.fillText(row.cat, cols[4].x + 10, y4 + 24);
 
-        ctx.fillStyle = "#0f172a"; ctx.font = "12.5px Arial, sans-serif";
-        row.iss.forEach((ln: string, li: number) => ctx.fillText(ln, cols[5].x + 8, y4 + 19 + li * 17));
-        row.act.forEach((ln: string, li: number) => ctx.fillText(ln, cols[6].x + 8, y4 + 19 + li * 17));
-        ctx.fillText(row.resp, cols[7].x + 8, y4 + 20);
-        ctx.fillText(row.tgt, cols[8].x + 8, y4 + 20);
-        ctx.font = "bold 12.5px Arial, sans-serif";
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "14.5px Segoe UI, Arial, sans-serif";
+        row.iss.forEach((ln: string, li: number) => ctx.fillText(ln, cols[5].x + 10, y4 + 23 + li * 20));
+        row.act.forEach((ln: string, li: number) => ctx.fillText(ln, cols[6].x + 10, y4 + 23 + li * 20));
+        ctx.fillText(row.resp, cols[7].x + 10, y4 + 24);
+        ctx.fillText(row.tgt, cols[8].x + 10, y4 + 24);
+        ctx.font = "bold 14.5px Segoe UI, Arial, sans-serif";
         ctx.fillStyle = row.rec === "No" ? "#dc2626" : "#059669";
-        ctx.fillText(row.rec, cols[9].x + 8, y4 + 20);
+        ctx.fillText(row.rec, cols[9].x + 10, y4 + 24);
         ctx.fillStyle = (row.esc && row.esc !== "None" && row.esc !== "--") ? "#dc2626" : "#475569";
-        ctx.fillText(row.esc, cols[10].x + 8, y4 + 20);
+        ctx.fillText(row.esc, cols[10].x + 10, y4 + 24);
 
         y4 += row.rowH;
       });
 
       if (coRows.length > 0) {
         let yc = coStartY;
-        ctx.fillStyle = "#17365d"; ctx.fillRect(24, yc, fullW, 28);
-        ctx.fillStyle = "#ffffff"; ctx.font = "bold 12.5px Arial, sans-serif";
-        ctx.fillText("EXECUTIVE CALLOUT NOTES", 36, yc + 18);
-        yc += 28;
+        ctx.fillStyle = "#17365d";
+        ctx.fillRect(28, yc, fullW, 32);
+        ctx.fillStyle = "#ffffff";
+        ctx.font = "bold 14.5px Segoe UI, Arial, sans-serif";
+        ctx.fillText("EXECUTIVE CALLOUT NOTES", 42, yc + 21);
+        yc += 32;
         coRows.forEach((cr, idx) => {
           ctx.fillStyle = idx % 2 === 0 ? "#ffffff" : "#f8fafc";
-          ctx.fillRect(24, yc, fullW, cr.h);
-          ctx.strokeStyle = "#cbd5e1"; ctx.strokeRect(24, yc, fullW, cr.h);
-          ctx.fillStyle = "#0f172a"; ctx.font = "12px Arial, sans-serif";
-          cr.lines.forEach((ln, li) => ctx.fillText(ln, 36, yc + 16 + li * 16));
+          ctx.fillRect(28, yc, fullW, cr.h);
+          ctx.strokeStyle = "#cbd5e1";
+          ctx.strokeRect(28, yc, fullW, cr.h);
+          ctx.fillStyle = "#0f172a";
+          ctx.font = "14px Segoe UI, Arial, sans-serif";
+          cr.lines.forEach((ln, li) => ctx.fillText(ln, 42, yc + 21 + li * 20));
           yc += cr.h;
         });
       }
@@ -3569,7 +3787,10 @@ export async function bootDashboardEngine() {
     if (tb4mStrip) {
       tb4mStrip.innerHTML = "";
       qtyRows.forEach(g => {
-        const mfDevs = DEV_LIST.filter(d => d["Mini Factory"] === g.mf);
+        const mfDevs = DEV_LIST.filter(d =>
+          d["Mini Factory"] === g.mf &&
+          (!d["Product Number"] || d["Product Number"] === "ALL" || d["Level"] === "MF")
+        );
         const mfKey = `MF::${g.mf}::ALL`;
 
         if (mfDevs.length === 0) {
@@ -3631,17 +3852,75 @@ export async function bootDashboardEngine() {
     }
   }
 
+  const PARTS_COL_DEFS = [
+    { id: "add4m", label: "4M Input (+Add 4M)" },
+    { id: "mf", label: "Mini Factory" },
+    { id: "part", label: "Product Number" },
+    { id: "name", label: "Product Name" },
+    { id: "unit_price", label: "Unit Price" },
+    { id: "tot_month_plan_q", label: "Month Plan" },
+    { id: "day_plan_q", label: "Day Plan" },
+    { id: "day_act_q", label: "Day Actual" },
+    { id: "cumm_plan_q", label: "Cumm Plan" },
+    { id: "prorata_q", label: "Prorata Plan" },
+    { id: "cumm_act_q", label: "Cumm Actual" },
+    { id: "delta_cumm_q", label: "Cumm Delta" },
+    { id: "cumm_act_v", label: "Cumm Act Val" },
+    { id: "delta_cumm_v", label: "Cumm Delta Val" },
+    { id: "ach_cumm_pct", label: "Ach %" },
+    { id: "dev_notes", label: "4M Issues & Action Plan" },
+  ];
+
+  function togglePartsColPicker(ev?: Event) {
+    if (ev) ev.stopPropagation();
+    const menu = document.getElementById("parts-col-picker-menu");
+    const btn = document.getElementById("btn-parts-col-picker");
+    if (!menu || !btn) return;
+    const isOpen = menu.style.display === "block";
+    if (isOpen) {
+      menu.style.display = "none";
+      return;
+    }
+    const rect = btn.getBoundingClientRect();
+    menu.style.top = Math.min(window.innerHeight - 350, rect.bottom + 4) + "px";
+    menu.style.left = Math.max(10, Math.min(window.innerWidth - 230, rect.left)) + "px";
+    menu.innerHTML = `<div style="font-weight:900;font-size:10.5px;color:var(--blue);margin-bottom:6px;border-bottom:1px solid var(--border);padding-bottom:4px;">Select Visible Columns</div>` +
+      PARTS_COL_DEFS.map(c => `
+        <label style="display:flex;align-items:center;gap:6px;font-size:10.5px;padding:3px 0;cursor:pointer;user-select:none;">
+          <input type="checkbox" ${STATE.partsCols[c.id] !== false ? "checked" : ""} onchange="togglePartColVis('${c.id}', this.checked)" />
+          <span>${escHtml(c.label)}</span>
+        </label>
+      `).join("");
+    menu.style.display = "block";
+  }
+
+  function togglePartColVis(colId: string, isChecked: boolean) {
+    STATE.partsCols[colId] = Boolean(isChecked);
+    renderAll();
+  }
+
+  document.addEventListener("click", (e: any) => {
+    const menu = document.getElementById("parts-col-picker-menu");
+    if (menu && menu.style.display === "block" && !menu.contains(e.target) && e.target?.id !== "btn-parts-col-picker") {
+      menu.style.display = "none";
+    }
+  });
+
   function renderPartsTable(snap: any, filteredParts: any[]) {
     const q = ((document.getElementById("inp-part-search") as HTMLInputElement | null)?.value || "").trim().toLowerCase();
     const showProrata = STATE.planMode === "BOTH" || STATE.planMode === "PRORATA";
+    const cv = STATE.partsCols || {};
+    const isVis = (id: string) => cv[id] !== false && (id !== "prorata_q" || showProrata);
 
     const hdrTitle = document.getElementById("parts-hdr-title");
     if (hdrTitle) {
-      hdrTitle.textContent = `Product-Wise Day & Cumulative Plan vs Actual (${snap.displayDate}) — ${STATE.mf === "ALL" ? "All Mini Factories" : STATE.mf}`;
+      const modeLbl = STATE.partFilter === "DAY_ACT" ? "Selected Day Active (>1)" : (STATE.partFilter === "MTD" ? "MTD Active (>1)" : "All Products");
+      hdrTitle.textContent = `Product-Wise Day & Cumulative Plan vs Actual (${snap.displayDate}) — ${STATE.mf === "ALL" ? "All Mini Factories" : STATE.mf} [${modeLbl}]`;
     }
 
     let rows = filteredParts.filter(r => {
-      if (STATE.partFilter === "DAY_ACT" && r.day_plan_q <= 0 && r.day_act_q <= 0) return false;
+      if (STATE.partFilter === "DAY_ACT" && r.day_plan_q <= 1 && r.day_act_q <= 1) return false;
+      if (STATE.partFilter === "MTD" && r.cumm_plan_q <= 1 && r.cumm_act_q <= 1) return false;
       if (STATE.partFilter === "GAP" && r.delta_cumm_q >= 0) return false;
       if (STATE.partFilter === "LOGGED" && (!r.devs || r.devs.length === 0)) return false;
       if (q) {
@@ -3656,32 +3935,35 @@ export async function bootDashboardEngine() {
 
     const thParts = document.getElementById("th-parts");
     if (thParts) {
-      thParts.innerHTML = `
-        <tr>
-          <th onclick="setSort('parts','mf')">Mini Factory ${sortIcon('parts','mf')}</th>
-          <th onclick="setSort('parts','part')">Product Number ${sortIcon('parts','part')}</th>
-          <th onclick="setSort('parts','name')">Product Name ${sortIcon('parts','name')}</th>
-          <th class="num" onclick="setSort('parts','unit_price')">Unit Price ${sortIcon('parts','unit_price')}</th>
-          <th class="num" onclick="setSort('parts','tot_month_plan_q')">Month Plan ${sortIcon('parts','tot_month_plan_q')}</th>
-          <th class="num" onclick="setSort('parts','day_plan_q')">Day Plan ${sortIcon('parts','day_plan_q')}</th>
-          <th class="num" onclick="setSort('parts','day_act_q')">Day Actual ${sortIcon('parts','day_act_q')}</th>
-          <th class="num" onclick="setSort('parts','cumm_plan_q')">Cumm Plan ${sortIcon('parts','cumm_plan_q')}</th>
-          ${showProrata ? `<th class="num" onclick="setSort('parts','prorata_q')">Prorata Plan ${sortIcon('parts','prorata_q')}</th>` : ''}
-          <th class="num" onclick="setSort('parts','cumm_act_q')">Cumm Actual ${sortIcon('parts','cumm_act_q')}</th>
-          <th class="num" onclick="setSort('parts','delta_cumm_q')">Cumm Delta ${sortIcon('parts','delta_cumm_q')}</th>
-          <th class="num" onclick="setSort('parts','cumm_act_v')">Cumm Act Val ${sortIcon('parts','cumm_act_v')}</th>
-          <th class="num" onclick="setSort('parts','delta_cumm_v')">Cumm Delta Val ${sortIcon('parts','delta_cumm_v')}</th>
-          <th class="num" onclick="setSort('parts','ach_cumm_pct')">Ach % ${sortIcon('parts','ach_cumm_pct')}</th>
-          <th>4M Issues, Action Plan &amp; Escalation</th>
-          <th class="center">4M Input</th>
-        </tr>
-      `;
+      let thHtml = "<tr>";
+      if (isVis("add4m")) thHtml += `<th class="center">4M Input</th>`;
+      if (isVis("mf")) thHtml += `<th onclick="setSort('parts','mf')">Mini Factory ${sortIcon('parts','mf')}</th>`;
+      if (isVis("part")) thHtml += `<th onclick="setSort('parts','part')">Product Number ${sortIcon('parts','part')}</th>`;
+      if (isVis("name")) thHtml += `<th onclick="setSort('parts','name')">Product Name ${sortIcon('parts','name')}</th>`;
+      if (isVis("unit_price")) thHtml += `<th class="num" onclick="setSort('parts','unit_price')">Unit Price ${sortIcon('parts','unit_price')}</th>`;
+      if (isVis("tot_month_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','tot_month_plan_q')">Month Plan ${sortIcon('parts','tot_month_plan_q')}</th>`;
+      if (isVis("day_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','day_plan_q')">Day Plan ${sortIcon('parts','day_plan_q')}</th>`;
+      if (isVis("day_act_q")) thHtml += `<th class="num" onclick="setSort('parts','day_act_q')">Day Actual ${sortIcon('parts','day_act_q')}</th>`;
+      if (isVis("cumm_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_plan_q')">Cumm Plan ${sortIcon('parts','cumm_plan_q')}</th>`;
+      if (isVis("prorata_q")) thHtml += `<th class="num" onclick="setSort('parts','prorata_q')">Prorata Plan ${sortIcon('parts','prorata_q')}</th>`;
+      if (isVis("cumm_act_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_q')">Cumm Actual ${sortIcon('parts','cumm_act_q')}</th>`;
+      if (isVis("delta_cumm_q")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_q')">Cumm Delta ${sortIcon('parts','delta_cumm_q')}</th>`;
+      if (isVis("cumm_act_v")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_v')">Cumm Act Val ${sortIcon('parts','cumm_act_v')}</th>`;
+      if (isVis("delta_cumm_v")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_v')">Cumm Delta Val ${sortIcon('parts','delta_cumm_v')}</th>`;
+      if (isVis("ach_cumm_pct")) thHtml += `<th class="num" onclick="setSort('parts','ach_cumm_pct')">Ach % ${sortIcon('parts','ach_cumm_pct')}</th>`;
+      if (isVis("dev_notes")) thHtml += `<th>4M Issues, Action Plan &amp; Escalation</th>`;
+      thHtml += "</tr>";
+      thParts.innerHTML = thHtml;
     }
 
     const tbody = document.getElementById("tb-parts");
     if (!tbody) return;
     tbody.innerHTML = "";
     let tMQ = 0, tDPQ = 0, tDAQ = 0, tCPQ = 0, tPrQ = 0, tCAQ = 0, tCDQ = 0, tCAV = 0, tCDV = 0;
+
+    if (rows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="16" class="center" style="padding:18px;color:var(--text-muted)">No products match the active filter (${STATE.partFilter === "DAY_ACT" ? "Selected Day Plan/Actual > 1" : "current filter"}). Switch to <strong>MTD Active (&gt;1)</strong> or <strong>All Products</strong> to view all items.</td></tr>`;
+    }
 
     rows.forEach(r => {
       tMQ += r.tot_month_plan_q;
@@ -3707,26 +3989,24 @@ export async function bootDashboardEngine() {
         : `<span style="color:var(--text-muted)">--</span>`;
 
       const tr = document.createElement("tr");
-      tr.innerHTML = `
-        <td>${escHtml(r.mf)}</td>
-        <td style="font-weight:800">${escHtml(r.part)}</td>
-        <td>${escHtml(r.name)}</td>
-        <td class="num">₹${r.unit_price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-        <td class="num">${fmtQty(r.tot_month_plan_q)}</td>
-        <td class="num" style="color:var(--blue);font-weight:700">${fmtQty(r.day_plan_q)}</td>
-        <td class="num" style="color:var(--green);font-weight:800">${fmtQty(r.day_act_q)}</td>
-        <td class="num">${fmtQty(r.cumm_plan_q)}</td>
-        ${showProrata ? `<td class="num">${fmtQty(r.prorata_q)}</td>` : ''}
-        <td class="num" style="font-weight:800">${fmtQty(r.cumm_act_q)}</td>
-        <td class="num" style="color:${r.delta_cumm_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${r.delta_cumm_q >= 0 ? '+' : ''}${fmtQty(r.delta_cumm_q)}</td>
-        <td class="num" style="font-weight:800">${fmtVal(r.cumm_act_v)}</td>
-        <td class="num" style="color:${r.delta_cumm_v >= 0 ? 'var(--green)' : 'var(--red)'}">${r.delta_cumm_v >= 0 ? '+' : ''}${fmtVal(r.delta_cumm_v)}</td>
-        <td class="num">${r.ach_cumm_pct.toFixed(1)}%</td>
-        <td class="wrap-cell">${devHtml}</td>
-        <td class="center">
-          <button class="btn-log" onclick="openNew4MModal('${r.key.replace(/'/g, "\\'")}', 'PART', '${r.mf.replace(/'/g, "\\'")}', '${r.part.replace(/'/g, "\\'")}', '${r.name.replace(/'/g, "\\'")}')">+ Add 4M</button>
-        </td>
-      `;
+      let rowHtml = "";
+      if (isVis("add4m")) rowHtml += `<td class="center"><button class="btn-log" onclick="openNew4MModal('${r.key.replace(/'/g, "\\'")}', 'PART', '${r.mf.replace(/'/g, "\\'")}', '${r.part.replace(/'/g, "\\'")}', '${r.name.replace(/'/g, "\\'")}')">+ Add 4M</button></td>`;
+      if (isVis("mf")) rowHtml += `<td>${escHtml(r.mf)}</td>`;
+      if (isVis("part")) rowHtml += `<td style="font-weight:800">${escHtml(r.part)}</td>`;
+      if (isVis("name")) rowHtml += `<td>${escHtml(r.name)}</td>`;
+      if (isVis("unit_price")) rowHtml += `<td class="num">₹${r.unit_price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>`;
+      if (isVis("tot_month_plan_q")) rowHtml += `<td class="num">${fmtQty(r.tot_month_plan_q)}</td>`;
+      if (isVis("day_plan_q")) rowHtml += `<td class="num" style="color:var(--blue);font-weight:700">${fmtQty(r.day_plan_q)}</td>`;
+      if (isVis("day_act_q")) rowHtml += `<td class="num" style="color:var(--green);font-weight:800">${fmtQty(r.day_act_q)}</td>`;
+      if (isVis("cumm_plan_q")) rowHtml += `<td class="num">${fmtQty(r.cumm_plan_q)}</td>`;
+      if (isVis("prorata_q")) rowHtml += `<td class="num">${fmtQty(r.prorata_q)}</td>`;
+      if (isVis("cumm_act_q")) rowHtml += `<td class="num" style="font-weight:800">${fmtQty(r.cumm_act_q)}</td>`;
+      if (isVis("delta_cumm_q")) rowHtml += `<td class="num" style="color:${r.delta_cumm_q >= 0 ? 'var(--green)' : 'var(--red)'};font-weight:800">${r.delta_cumm_q >= 0 ? '+' : ''}${fmtQty(r.delta_cumm_q)}</td>`;
+      if (isVis("cumm_act_v")) rowHtml += `<td class="num" style="font-weight:800">${fmtVal(r.cumm_act_v)}</td>`;
+      if (isVis("delta_cumm_v")) rowHtml += `<td class="num" style="color:${r.delta_cumm_v >= 0 ? 'var(--green)' : 'var(--red)'}">${r.delta_cumm_v >= 0 ? '+' : ''}${fmtVal(r.delta_cumm_v)}</td>`;
+      if (isVis("ach_cumm_pct")) rowHtml += `<td class="num">${r.ach_cumm_pct.toFixed(1)}%</td>`;
+      if (isVis("dev_notes")) rowHtml += `<td class="wrap-cell">${devHtml}</td>`;
+      tr.innerHTML = rowHtml;
       tbody.appendChild(tr);
     });
 
@@ -3734,22 +4014,22 @@ export async function bootDashboardEngine() {
     const totAch = refTot > 0 ? (tCAQ / refTot * 100) : 0;
     const tfParts = document.getElementById("tf-parts");
     if (tfParts) {
-      tfParts.innerHTML = `
-        <tr>
-          <td colspan="4">TOTAL (${rows.length} Products)</td>
-          <td class="num">${fmtQty(tMQ)}</td>
-          <td class="num">${fmtQty(tDPQ)}</td>
-          <td class="num">${fmtQty(tDAQ)}</td>
-          <td class="num">${fmtQty(tCPQ)}</td>
-          ${showProrata ? `<td class="num">${fmtQty(tPrQ)}</td>` : ''}
-          <td class="num">${fmtQty(tCAQ)}</td>
-          <td class="num" style="color:${tCDQ >= 0 ? 'var(--green)' : 'var(--red)'}">${tCDQ >= 0 ? '+' : ''}${fmtQty(tCDQ)}</td>
-          <td class="num">${fmtVal(tCAV)}</td>
-          <td class="num" style="color:${tCDV >= 0 ? 'var(--green)' : 'var(--red)'}">${tCDV >= 0 ? '+' : ''}${fmtVal(tCDV)}</td>
-          <td class="num">${totAch.toFixed(1)}%</td>
-          <td colspan="2"></td>
-        </tr>
-      `;
+      const leadColsCount = ["add4m", "mf", "part", "name", "unit_price"].filter(id => isVis(id)).length;
+      let tfHtml = "<tr>";
+      if (leadColsCount > 0) tfHtml += `<td colspan="${leadColsCount}">TOTAL (${rows.length} Products)</td>`;
+      if (isVis("tot_month_plan_q")) tfHtml += `<td class="num">${fmtQty(tMQ)}</td>`;
+      if (isVis("day_plan_q")) tfHtml += `<td class="num">${fmtQty(tDPQ)}</td>`;
+      if (isVis("day_act_q")) tfHtml += `<td class="num">${fmtQty(tDAQ)}</td>`;
+      if (isVis("cumm_plan_q")) tfHtml += `<td class="num">${fmtQty(tCPQ)}</td>`;
+      if (isVis("prorata_q")) tfHtml += `<td class="num">${fmtQty(tPrQ)}</td>`;
+      if (isVis("cumm_act_q")) tfHtml += `<td class="num">${fmtQty(tCAQ)}</td>`;
+      if (isVis("delta_cumm_q")) tfHtml += `<td class="num" style="color:${tCDQ >= 0 ? 'var(--green)' : 'var(--red)'}">${tCDQ >= 0 ? '+' : ''}${fmtQty(tCDQ)}</td>`;
+      if (isVis("cumm_act_v")) tfHtml += `<td class="num">${fmtVal(tCAV)}</td>`;
+      if (isVis("delta_cumm_v")) tfHtml += `<td class="num" style="color:${tCDV >= 0 ? 'var(--green)' : 'var(--red)'}">${tCDV >= 0 ? '+' : ''}${fmtVal(tCDV)}</td>`;
+      if (isVis("ach_cumm_pct")) tfHtml += `<td class="num">${totAch.toFixed(1)}%</td>`;
+      if (isVis("dev_notes")) tfHtml += `<td></td>`;
+      tfHtml += "</tr>";
+      tfParts.innerHTML = tfHtml;
     }
   }
 
@@ -3875,6 +4155,38 @@ export async function bootDashboardEngine() {
     });
     html += `</div>`;
     box.innerHTML = html;
+
+    const combBox = document.getElementById("chart-combined-mf-delta");
+    if (combBox) {
+      const snapNow = computeMetricsForSelectedDate();
+      const mfAggC: Record<string, { mf: string; dq: number; dv: number; isMach: boolean }> = {};
+      (snapNow.parts || []).filter((p: any) => matchesMFAndLine(p.mf, p.line)).forEach((p: any) => {
+        if (!mfAggC[p.mf]) mfAggC[p.mf] = { mf: p.mf, dq: 0, dv: 0, isMach: p.is_machining };
+        mfAggC[p.mf].dq += p.delta_cumm_q;
+        mfAggC[p.mf].dv += p.delta_cumm_v;
+      });
+      const listC = Object.values(mfAggC);
+      const maxAbsQ = Math.max(1, ...listC.map(x => Math.abs(x.dq)));
+      let cHtml = `<div style="display:flex;flex-direction:column;gap:8px;justify-content:center;height:100%;">`;
+      listC.forEach(item => {
+        const pctW = Math.min(100, (Math.abs(item.dq) / maxAbsQ) * 100);
+        const col = item.dq >= 0 ? "#059669" : "#dc2626";
+        const valTxt = item.isMach ? "" : `  |  ${item.dv >= 0 ? "+" : ""}${fmtVal(item.dv)}`;
+        cHtml += `
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:10.5px;font-weight:800;margin-bottom:2px;">
+              <span>${escHtml(item.mf)}</span>
+              <span style="color:${col}">${item.dq >= 0 ? "+" : ""}${fmtQty(item.dq)} Nos${valTxt}</span>
+            </div>
+            <div style="height:8px;background:var(--bg-input);border:1px solid var(--border);border-radius:4px;overflow:hidden;">
+              <div style="width:${pctW}%;height:100%;background:${col};"></div>
+            </div>
+          </div>
+        `;
+      });
+      cHtml += `</div>`;
+      combBox.innerHTML = cHtml;
+    }
   }
 
   function renderRMPMSchedule() {
@@ -4099,19 +4411,96 @@ export async function bootDashboardEngine() {
     }
   }
 
-  function openNew4MModal(key: string, level: string, mf: string, part: string, name: string) {
+  function populate4MPartDropdown(mf: string, selectedPart: string) {
+    const sel = document.getElementById("m-part-sel") as HTMLSelectElement | null;
+    if (!sel) return;
+    sel.innerHTML = `<option value="ALL">ALL — All Products (Common)</option>`;
+    (DATA?.products || [])
+      .filter((p: any) => !mf || p.mf === mf)
+      .forEach((p: any) => {
+        const opt = document.createElement("option");
+        opt.value = p.part;
+        opt.textContent = `${p.part} — ${p.name}`;
+        opt.dataset.prodName = p.name;
+        sel.appendChild(opt);
+      });
+    sel.value = selectedPart && selectedPart !== "" ? selectedPart : "ALL";
+    if (sel.value !== (selectedPart || "ALL") && selectedPart && selectedPart !== "ALL") {
+      const opt = document.createElement("option");
+      opt.value = selectedPart;
+      opt.textContent = selectedPart;
+      sel.appendChild(opt);
+      sel.value = selectedPart;
+    }
+  }
+
+  function on4MScopeChange() {
+    const scope = (document.getElementById("m-scope") as HTMLSelectElement | null)?.value || "ALL";
+    const mf = (document.getElementById("m-mf") as HTMLInputElement | null)?.value || "";
+    const sel = document.getElementById("m-part-sel") as HTMLSelectElement | null;
     const setVal = (id: string, v: string) => {
-      const el = document.getElementById(id) as HTMLInputElement | null;
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+      if (el) el.value = v;
+    };
+    if (!sel) return;
+    if (scope === "ALL") {
+      sel.value = "ALL";
+      sel.disabled = true;
+      setVal("m-part", "ALL");
+      setVal("m-name", "All Products (Common)");
+      setVal("m-level", "MF");
+      setVal("m-key", `MF::${mf}::ALL`);
+    } else {
+      sel.disabled = false;
+      if (sel.value === "ALL" && sel.options.length > 1) {
+        sel.selectedIndex = 1;
+      }
+      on4MPartSelectChange();
+    }
+  }
+
+  function on4MPartSelectChange() {
+    const sel = document.getElementById("m-part-sel") as HTMLSelectElement | null;
+    const mf = (document.getElementById("m-mf") as HTMLInputElement | null)?.value || "";
+    const setVal = (id: string, v: string) => {
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
+      if (el) el.value = v;
+    };
+    if (!sel) return;
+    const val = sel.value || "ALL";
+    setVal("m-part", val);
+    if (val === "ALL") {
+      setVal("m-scope", "ALL");
+      setVal("m-name", "All Products (Common)");
+      setVal("m-level", "MF");
+      setVal("m-key", `MF::${mf}::ALL`);
+    } else {
+      setVal("m-scope", "PART");
+      const opt = sel.options[sel.selectedIndex];
+      setVal("m-name", (opt && opt.dataset.prodName) ? opt.dataset.prodName : val);
+      setVal("m-level", "PART");
+      setVal("m-key", `PART::${mf}::${val}`);
+    }
+  }
+
+  function openNew4MModal(_key: string, _level: string, mf: string, part: string, name: string) {
+    const setVal = (id: string, v: string) => {
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
       if (el) el.value = v;
     };
     const titleEl = document.getElementById("modal-4m-title");
     if (titleEl) titleEl.textContent = `Add New 4M Deviation & Escalation — ${mf}`;
     setVal("m-entry-id", "");
-    setVal("m-key", key);
-    setVal("m-level", level);
     setVal("m-mf", mf);
-    setVal("m-part", part);
-    setVal("m-name", name);
+    const initPart = (part && part !== "ALL") ? part : "ALL";
+    populate4MPartDropdown(mf, initPart);
+    setVal("m-scope", initPart === "ALL" ? "ALL" : "PART");
+    const selPart = document.getElementById("m-part-sel") as HTMLSelectElement | null;
+    if (selPart) selPart.disabled = initPart === "ALL";
+    setVal("m-part", initPart);
+    setVal("m-name", initPart === "ALL" ? "All Products (Common)" : (name || initPart));
+    setVal("m-level", initPart === "ALL" ? "MF" : "PART");
+    setVal("m-key", initPart === "ALL" ? `MF::${mf}::ALL` : `PART::${mf}::${initPart}`);
     setVal("m-4m", "Machine");
     setVal("m-rec", "Yes");
     setVal("m-issues", "");
@@ -4129,17 +4518,23 @@ export async function bootDashboardEngine() {
     const existing = DEV_LIST.find(d => d.Entry_ID === entryId);
     if (!existing) return;
     const setVal = (id: string, v: string) => {
-      const el = document.getElementById(id) as HTMLInputElement | null;
+      const el = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
       if (el) el.value = v;
     };
+    const mf = existing["Mini Factory"] || "";
+    const initPart = (existing["Product Number"] && existing["Product Number"] !== "ALL") ? existing["Product Number"] : "ALL";
     const titleEl = document.getElementById("modal-4m-title");
-    if (titleEl) titleEl.textContent = `Edit 4M Action & Escalation — ${existing["Mini Factory"]}`;
+    if (titleEl) titleEl.textContent = `Edit 4M Action & Escalation — ${mf}`;
     setVal("m-entry-id", existing.Entry_ID);
-    setVal("m-key", existing.Key);
-    setVal("m-level", existing.Level || "MF");
-    setVal("m-mf", existing["Mini Factory"] || "");
-    setVal("m-part", existing["Product Number"] || "ALL");
-    setVal("m-name", existing["Product Name"] || "");
+    setVal("m-mf", mf);
+    populate4MPartDropdown(mf, initPart);
+    setVal("m-scope", initPart === "ALL" ? "ALL" : "PART");
+    const selPart = document.getElementById("m-part-sel") as HTMLSelectElement | null;
+    if (selPart) selPart.disabled = initPart === "ALL";
+    setVal("m-part", initPart);
+    setVal("m-name", existing["Product Name"] || (initPart === "ALL" ? "All Products (Common)" : initPart));
+    setVal("m-level", initPart === "ALL" ? "MF" : "PART");
+    setVal("m-key", existing.Key || (initPart === "ALL" ? `MF::${mf}::ALL` : `PART::${mf}::${initPart}`));
     setVal("m-4m", existing["4M Category"] || "Machine");
     setVal("m-rec", existing["Recoverable"] || "Yes");
     setVal("m-issues", existing["Issues"] || "");
@@ -4239,6 +4634,1013 @@ export async function bootDashboardEngine() {
     a.click();
   }
 
+  function renderMissingPriceTab() {
+    const excList = Array.isArray(DATA?.missing_price_exceptions) ? DATA.missing_price_exceptions : [];
+    const tabBtn = document.getElementById("btn-tab-missing-price");
+    if (tabBtn) {
+      tabBtn.textContent = `8. Missing Price Exception (${excList.length})`;
+    }
+
+    const tb = document.getElementById("tb-missing-price");
+    const tf = document.getElementById("tf-missing-price");
+    const badge = document.getElementById("missing-price-badge");
+    if (!tb || !tf) return;
+
+    const q = ((document.getElementById("inp-mp-exc-search") as HTMLInputElement | null)?.value || "").trim().toLowerCase();
+    const rows = excList.filter((r: any) => {
+      if (!matchesMFAndLine(r.mf, r.line)) return false;
+      if (q && !`${r.mf} ${r.line} ${r.part} ${r.name} ${r.price_status}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+
+    if (badge) {
+      badge.textContent = `${rows.length} Part${rows.length === 1 ? "" : "s"} Missing Price`;
+      badge.className = rows.length > 0 ? "pill red" : "pill green";
+    }
+
+    if (rows.length === 0) {
+      tb.innerHTML = `<tr><td colspan="9" class="center" style="padding:18px;color:var(--green);font-weight:700;">
+        All parts in Production Plan.xlsx have valid rates maintained in Price.xlsx for the selected filter.
+      </td></tr>`;
+      tf.innerHTML = "";
+      return;
+    }
+
+    let tPlan = 0, tDem = 0, tAct = 0;
+    tb.innerHTML = rows.map((r: any, idx: number) => {
+      tPlan += Number(r.prod_plan_qty || 0);
+      tDem += Number(r.demand_qty || 0);
+      tAct += Number(r.actual_qty || 0);
+      return `
+        <tr>
+          <td class="center" style="font-weight:700">${idx + 1}</td>
+          <td style="font-weight:800">${escHtml(r.mf)}</td>
+          <td>${escHtml(r.line)}</td>
+          <td style="font-weight:800;color:var(--red)">${escHtml(r.part)}</td>
+          <td>${escHtml(r.name)}</td>
+          <td class="num" style="font-weight:700">${fmtQty(r.prod_plan_qty)}</td>
+          <td class="num">${fmtQty(r.demand_qty)}</td>
+          <td class="num" style="font-weight:800;color:var(--blue)">${fmtQty(r.actual_qty)}</td>
+          <td class="center"><span class="pill red">${escHtml(r.price_status)}</span></td>
+        </tr>
+      `;
+    }).join("");
+
+    tf.innerHTML = `
+      <tr>
+        <td colspan="5">TOTAL EXCEPTIONS (${rows.length} Parts)</td>
+        <td class="num">${fmtQty(tPlan)}</td>
+        <td class="num">${fmtQty(tDem)}</td>
+        <td class="num">${fmtQty(tAct)}</td>
+        <td></td>
+      </tr>
+    `;
+  }
+
+  function makeCrc32Table() {
+    const tbl = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      tbl[i] = c >>> 0;
+    }
+    return tbl;
+  }
+  const CRC32_TBL = makeCrc32Table();
+  function crc32Bytes(buf: Uint8Array) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < buf.length; i++) {
+      crc = CRC32_TBL[(crc ^ buf[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  }
+  function buildStoredZipBlob(entries: Array<{ name: string; data: string | Uint8Array }>) {
+    const enc = new TextEncoder();
+    const files = entries.map(e => {
+      const nameBytes = enc.encode(e.name);
+      const dataBytes = (e.data instanceof Uint8Array) ? e.data : enc.encode(String(e.data));
+      return { nameBytes, dataBytes, crc: crc32Bytes(dataBytes), offset: 0 };
+    });
+
+    let totalSize = 0;
+    files.forEach(f => {
+      f.offset = totalSize;
+      totalSize += 30 + f.nameBytes.length + f.dataBytes.length;
+    });
+    const cdStart = totalSize;
+    files.forEach(f => {
+      totalSize += 46 + f.nameBytes.length;
+    });
+    totalSize += 22;
+
+    const out = new Uint8Array(totalSize);
+    const dv = new DataView(out.buffer);
+    let ptr = 0;
+
+    files.forEach(f => {
+      dv.setUint32(ptr, 0x04034b50, true); ptr += 4;
+      dv.setUint16(ptr, 20, true); ptr += 2;
+      dv.setUint16(ptr, 0x0800, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint32(ptr, f.crc, true); ptr += 4;
+      dv.setUint32(ptr, f.dataBytes.length, true); ptr += 4;
+      dv.setUint32(ptr, f.dataBytes.length, true); ptr += 4;
+      dv.setUint16(ptr, f.nameBytes.length, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      out.set(f.nameBytes, ptr); ptr += f.nameBytes.length;
+      out.set(f.dataBytes, ptr); ptr += f.dataBytes.length;
+    });
+
+    files.forEach(f => {
+      dv.setUint32(ptr, 0x02014b50, true); ptr += 4;
+      dv.setUint16(ptr, 20, true); ptr += 2;
+      dv.setUint16(ptr, 20, true); ptr += 2;
+      dv.setUint16(ptr, 0x0800, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint32(ptr, f.crc, true); ptr += 4;
+      dv.setUint32(ptr, f.dataBytes.length, true); ptr += 4;
+      dv.setUint32(ptr, f.dataBytes.length, true); ptr += 4;
+      dv.setUint16(ptr, f.nameBytes.length, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint16(ptr, 0, true); ptr += 2;
+      dv.setUint32(ptr, 0, true); ptr += 4;
+      dv.setUint32(ptr, f.offset, true); ptr += 4;
+      out.set(f.nameBytes, ptr); ptr += f.nameBytes.length;
+    });
+
+    const cdSize = ptr - cdStart;
+    dv.setUint32(ptr, 0x06054b50, true); ptr += 4;
+    dv.setUint16(ptr, 0, true); ptr += 2;
+    dv.setUint16(ptr, 0, true); ptr += 2;
+    dv.setUint16(ptr, files.length, true); ptr += 2;
+    dv.setUint16(ptr, files.length, true); ptr += 2;
+    dv.setUint32(ptr, cdSize, true); ptr += 4;
+    dv.setUint32(ptr, cdStart, true); ptr += 4;
+    dv.setUint16(ptr, 0, true); ptr += 2;
+
+    return new Blob([out], { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation" });
+  }
+
+  function dataUrlToUint8Array(dataUrl: string) {
+    const b64 = dataUrl.split(",")[1];
+    const bin = atob(b64);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return arr;
+  }
+
+  function xmlEsc(s: any) {
+    return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  async function generateExecutivePresentation() {
+    const snap = computeMetricsForSelectedDate();
+    const prevMode = STATE.deuViewMode;
+    const prevUnit = STATE.deuUnit;
+    if (prevMode === "TABLE") {
+      setDEUViewMode("BOTH");
+    }
+
+    function renderCardPng(selector: string, title: string, hdrHex: string, targetW: number, targetH: number): Promise<string | null> {
+      return new Promise(resolve => {
+        const el = document.querySelector("#" + selector + " svg") as SVGElement | null;
+        if (!el) return resolve(null);
+        const vbAttr = (el.getAttribute("viewBox") || "").trim().split(/[\s,]+/);
+        const origW = (vbAttr.length === 4 ? Number(vbAttr[2]) : 0) || Number(el.getAttribute("width")) || el.clientWidth || targetW;
+        const origH = (vbAttr.length === 4 ? Number(vbAttr[3]) : 0) || Number(el.getAttribute("height")) || el.clientHeight || targetH;
+
+        const clone = el.cloneNode(true) as SVGElement;
+        clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+        clone.setAttribute("viewBox", `0 0 ${origW} ${origH}`);
+        clone.setAttribute("width", String(Math.round(origW * 3)));
+        clone.setAttribute("height", String(Math.round(origH * 3)));
+
+        const bgRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        bgRect.setAttribute("x", "0");
+        bgRect.setAttribute("y", "0");
+        bgRect.setAttribute("width", String(origW));
+        bgRect.setAttribute("height", String(origH));
+        bgRect.setAttribute("fill", "#ffffff");
+        clone.insertBefore(bgRect, clone.firstChild);
+
+        clone.querySelectorAll("text").forEach(t => {
+          const curFill = t.getAttribute("fill") || "#0f172a";
+          if (curFill.includes("var(--text-muted)")) t.setAttribute("fill", "#334155");
+          else if (curFill.includes("var(--text-main)")) t.setAttribute("fill", "#0f172a");
+          t.setAttribute("font-family", "Segoe UI, Arial, sans-serif");
+        });
+
+        const markup = new XMLSerializer().serializeToString(clone)
+          .replace(/var\(--text-main\)/g, "#0f172a")
+          .replace(/var\(--text-muted\)/g, "#334155")
+          .replace(/var\(--border\)/g, "#cbd5e1")
+          .replace(/var\(--bg-panel\)/g, "#ffffff")
+          .replace(/var\(--bg-card\)/g, "#f8fafc");
+
+        const im = new Image();
+        im.onload = () => {
+          const c = document.createElement("canvas");
+          c.width = targetW * 2;
+          c.height = targetH * 2;
+          const ctx = c.getContext("2d")!;
+          ctx.scale(2, 2);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, targetW, targetH);
+          ctx.strokeStyle = "#cbd5e1";
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(0, 0, targetW, targetH);
+
+          ctx.fillStyle = hdrHex;
+          ctx.fillRect(0, 0, targetW, 30);
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 13.5px Segoe UI, Arial, sans-serif";
+          ctx.fillText(title, 12, 20);
+
+          const hooked = (CALLOUT_NOTES || []).filter(n => n.section === selector);
+          const coH = hooked.length > 0 ? 24 : 0;
+          const bx = 8, by = 34, bw = targetW - 16, bh = targetH - 40 - coH;
+          const aspect = origW / Math.max(1, origH);
+          let dw = bw, dh = dw / aspect;
+          if (dh > bh) { dh = bh; dw = dh * aspect; }
+          ctx.drawImage(im, bx + (bw - dw) / 2, by + (bh - dh) / 2, dw, dh);
+
+          if (hooked.length > 0) {
+            const coTxt = hooked.map(h => h.text).join(" | ");
+            ctx.fillStyle = "#fff7ed";
+            ctx.fillRect(8, targetH - 26, targetW - 16, 20);
+            ctx.strokeStyle = "#ea580c";
+            ctx.strokeRect(8, targetH - 26, targetW - 16, 20);
+            ctx.fillStyle = "#9a3412";
+            ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+            ctx.fillText("Callout: " + coTxt.slice(0, 120), 14, targetH - 12);
+          }
+
+          resolve(c.toDataURL("image/png"));
+        };
+        im.onerror = () => resolve(null);
+        im.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(markup);
+      });
+    }
+
+    async function captureSetForBasis(unitMode: string) {
+      setDEUUnit(unitMode);
+      await new Promise(r => setTimeout(r, 40));
+      const unitTag = unitMode === "VAL" ? `VALUE (${scaleUnitLabel()})` : "QUANTITY (Nos)";
+      const mfUnitTag = unitMode === "VAL" ? scaleUnitLabel() : "Nos";
+      return Promise.all([
+        renderCardPng("chart-deu-plant", `1A. PLANT CUMULATIVE PLAN, ACTUAL & DELTA — ${unitTag}`, "#17365d", 940, 360),
+        renderCardPng("chart-deu-plant-daily", `1B. PLANT DAILY PLAN vs ACTUAL — ${unitTag}`, "#0284c7", 940, 360),
+        renderCardPng("chart-deu-week", `2. WEEK-WISE CRM ROLLOVER GANTT — ${unitTag}`, "#0f766e", 940, 736),
+        renderCardPng("chart-deu-mf-M1", `3A. MF1 (M1) — DATE-WISE PLAN vs ACTUAL (${mfUnitTag})`, "#1d4ed8", 940, 300),
+        renderCardPng("chart-deu-mf-M2", `3B. MF2 (M2) — DATE-WISE PLAN vs ACTUAL (${mfUnitTag})`, "#059669", 940, 300),
+        renderCardPng("chart-deu-mf-M3", `3C. MF3 (M3) — DATE-WISE PLAN vs ACTUAL (${mfUnitTag})`, "#7c3aed", 940, 300),
+        renderCardPng("chart-deu-mf-MC", `3D. MACHINING (M/C) — DATE-WISE PLAN vs ACTUAL (Nos)`, "#d97706", 940, 300),
+      ]);
+    }
+
+    const [val1A, val1B, valWk, valM1, valM2, valM3, valMC] = await captureSetForBasis("VAL");
+    const [qty1A, qty1B, qtyWk, qtyM1, qtyM2, qtyM3, qtyMC] = await captureSetForBasis("QTY");
+
+    setDEUUnit(prevUnit);
+    if (prevMode === "TABLE") setDEUViewMode("TABLE");
+
+    function renderMFAndOverallDeltaLineChartPng(isValMode: boolean, targetW: number, targetH: number) {
+      const calDates: string[] = (DATA?.meta?.calendar || [])
+        .filter((c: any) => !snap.selDate || c.date <= snap.selDate)
+        .map((c: any) => c.date);
+      const mfKeys = ["MF1", "MF2", "MF3", "Machining"];
+      const mfColors: Record<string, string> = {
+        MF1: "#2563eb",
+        MF2: "#059669",
+        MF3: "#7c3aed",
+        Machining: "#d97706",
+        Overall: "#dc2626",
+      };
+
+      const divU = !isValMode ? 1 : (STATE.scale === "M" ? 1e6 : (STATE.scale === "CR" ? 1e7 : (STATE.scale === "L" ? 1e5 : 1)));
+      const unitStr = isValMode ? scaleUnitLabel() : "Nos";
+      const fmtLbl = (v: number) => isValMode ? Number(v).toFixed(1) : fmtQty(v);
+
+      const cumBySeries: Record<string, number[]> = { MF1: [], MF2: [], MF3: [], Machining: [], Overall: [] };
+      const runDelta: Record<string, number> = { MF1: 0, MF2: 0, MF3: 0, Machining: 0, Overall: 0 };
+
+      const partDaily = (DATA?.daily_exec?.part_daily || []).filter((r: any) => matchesMFAndLine(r.mf, r.line));
+
+      calDates.forEach(dIso => {
+        const dayRecs = partDaily.filter((r: any) => r.date === dIso);
+        mfKeys.forEach(mfName => {
+          const mShort = normalizeMFShortJS(mfName);
+          const sub = dayRecs.filter((r: any) => normalizeMFShortJS(r.mf) === mShort);
+          const useV = isValMode && mShort !== "M/C";
+          const dPlan = sub.reduce((s: number, r: any) => s + (useV ? r.plan_v : r.plan_q), 0) / (useV ? divU : 1);
+          const dAct = sub.reduce((s: number, r: any) => s + (useV ? r.act_v : r.act_q), 0) / (useV ? divU : 1);
+          if (!isValMode || mShort !== "M/C") {
+            runDelta[mfName] += (dAct - dPlan);
+          }
+          cumBySeries[mfName].push(runDelta[mfName]);
+        });
+
+        const fgSub = dayRecs.filter((r: any) => !isValMode || r.mf !== "M/C");
+        const ovPlan = fgSub.reduce((s: number, r: any) => s + (isValMode ? r.plan_v : r.plan_q), 0) / divU;
+        const ovAct = fgSub.reduce((s: number, r: any) => s + (isValMode ? r.act_v : r.act_q), 0) / divU;
+        runDelta.Overall += (ovAct - ovPlan);
+        cumBySeries.Overall.push(runDelta.Overall);
+      });
+
+      const c = document.createElement("canvas");
+      c.width = targetW * 2;
+      c.height = targetH * 2;
+      const ctx = c.getContext("2d")!;
+      ctx.scale(2, 2);
+      ctx.imageSmoothingEnabled = true;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(0, 0, targetW, targetH);
+
+      ctx.fillStyle = isValMode ? "#17365d" : "#0f766e";
+      ctx.fillRect(0, 0, targetW, 28);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 13px Segoe UI, Arial, sans-serif";
+      ctx.fillText(`3. MINIFACTORY & OVERALL CUMULATIVE DELTA TREND (${unitStr})`, 12, 19);
+
+      const activeSeries = isValMode ? ["MF1", "MF2", "MF3", "Overall"] : ["MF1", "MF2", "MF3", "Machining", "Overall"];
+      let lx = 14;
+      activeSeries.forEach(sName => {
+        ctx.strokeStyle = mfColors[sName];
+        ctx.lineWidth = sName === "Overall" ? 3 : 2;
+        ctx.setLineDash(sName === "Overall" ? [5, 3] : []);
+        ctx.beginPath();
+        ctx.moveTo(lx, 42);
+        ctx.lineTo(lx + 18, 42);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = "#0f172a";
+        ctx.font = sName === "Overall" ? "bold 11px Segoe UI, Arial, sans-serif" : "11px Segoe UI, Arial, sans-serif";
+        ctx.fillText(sName, lx + 22, 46);
+        lx += (sName === "Machining" ? 95 : 74);
+      });
+
+      if (!calDates.length) return c.toDataURL("image/png");
+
+      const allVals = activeSeries.flatMap(k => cumBySeries[k]);
+      const maxV = Math.max(0, ...allVals);
+      const minV = Math.min(0, ...allVals);
+      const pad = Math.max(1, (maxV - minV) * 0.18);
+      const yTop = maxV + pad;
+      const yBot = minV - pad;
+      const span = Math.max(1, yTop - yBot);
+
+      const pL = 56, pR = 54, pT = 56, pB = 26;
+      const plotW = targetW - pL - pR;
+      const plotH = targetH - pT - pB;
+      const toY = (v: number) => pT + plotH - ((v - yBot) / span) * plotH;
+      const stepX = plotW / Math.max(1, calDates.length);
+
+      ctx.strokeStyle = "#e2e8f0";
+      ctx.lineWidth = 1;
+      for (let i = 0; i <= 4; i++) {
+        const tv = yBot + (span * i / 4);
+        const yy = toY(tv);
+        ctx.beginPath();
+        ctx.moveTo(pL, yy);
+        ctx.lineTo(targetW - pR, yy);
+        ctx.stroke();
+        ctx.fillStyle = "#334155";
+        ctx.font = "bold 10px Segoe UI, Arial, sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillText(fmtAxisTick(tv), pL - 6, yy + 3);
+      }
+
+      const yZero = toY(0);
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(pL, yZero);
+      ctx.lineTo(targetW - pR, yZero);
+      ctx.stroke();
+
+      activeSeries.forEach(sName => {
+        const arr = cumBySeries[sName];
+        ctx.strokeStyle = mfColors[sName];
+        ctx.lineWidth = sName === "Overall" ? 3 : 2;
+        ctx.setLineDash(sName === "Overall" ? [5, 3] : []);
+        ctx.beginPath();
+        arr.forEach((v, idx) => {
+          const cx = pL + idx * stepX + stepX / 2;
+          const cy = toY(v);
+          if (idx === 0) ctx.moveTo(cx, cy);
+          else ctx.lineTo(cx, cy);
+        });
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        arr.forEach((v, idx) => {
+          const cx = pL + idx * stepX + stepX / 2;
+          const cy = toY(v);
+          ctx.fillStyle = mfColors[sName];
+          ctx.beginPath();
+          ctx.arc(cx, cy, sName === "Overall" ? 3.5 : 2.6, 0, Math.PI * 2);
+          ctx.fill();
+          if (idx === arr.length - 1) {
+            ctx.textAlign = "left";
+            ctx.font = "bold 10px Segoe UI, Arial, sans-serif";
+            ctx.fillText(`${v >= 0 ? "+" : ""}${fmtLbl(v)}`, cx + 5, cy + 3);
+          }
+        });
+      });
+
+      const lblStep = Math.max(1, Math.ceil(calDates.length / 8));
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 10px Segoe UI, Arial, sans-serif";
+      calDates.forEach((dIso, idx) => {
+        if (idx % lblStep === 0 || idx === calDates.length - 1) {
+          const cx = pL + idx * stepX + stepX / 2;
+          const sh = CAL_MAP[dIso]?.short_date || dIso.slice(5);
+          ctx.fillText(sh, cx, pT + plotH + 15);
+        }
+      });
+
+      return c.toDataURL("image/png");
+    }
+
+    const imgDeltaValChart = renderMFAndOverallDeltaLineChartPng(true, 940, 345);
+    const imgDeltaQtyChart = renderMFAndOverallDeltaLineChartPng(false, 940, 345);
+
+    function render4MMiniFactoryCardPng(targetW: number, targetH: number) {
+      const filteredParts = snap.parts.filter((r: any) => matchesMFAndLine(r.mf, r.line));
+      const mfDeltaMap: Record<string, any> = {};
+      filteredParts.forEach((r: any) => {
+        if (!mfDeltaMap[r.mf]) mfDeltaMap[r.mf] = { mf: r.mf, is_mach: r.is_machining, cq: 0, cv: 0 };
+        mfDeltaMap[r.mf].cq += r.delta_cumm_q;
+        mfDeltaMap[r.mf].cv += r.delta_cumm_v;
+      });
+
+      const rows: any[] = [];
+      Object.values(mfDeltaMap).forEach((g: any) => {
+        const devs = (DEV_LIST || []).filter(d =>
+          d["Mini Factory"] === g.mf &&
+          (!d["Product Number"] || d["Product Number"] === "ALL" || d["Level"] === "MF")
+        );
+        if (!devs.length) {
+          rows.push({
+            mf: g.mf,
+            cDeltaQ: (g.cq >= 0 ? "+" : "") + fmtQty(g.cq),
+            cDeltaV: g.is_mach ? "--" : ((g.cv >= 0 ? "+" : "") + fmtVal(g.cv)),
+            scope: "All Products",
+            cat: "--",
+            issue: "No MiniFactory-level 4M deviation logged",
+            action: "--",
+            resp: "--",
+          });
+        } else {
+          devs.forEach((d, idx) => {
+            rows.push({
+              mf: idx === 0 ? g.mf : `↳ ${g.mf}`,
+              cDeltaQ: idx === 0 ? ((g.cq >= 0 ? "+" : "") + fmtQty(g.cq)) : "",
+              cDeltaV: idx === 0 ? (g.is_mach ? "--" : ((g.cv >= 0 ? "+" : "") + fmtVal(g.cv))) : "",
+              scope: d["Product Name"] || "All Products (Common)",
+              cat: d["4M Category"] || "--",
+              issue: d["Issues"] || "--",
+              action: d["Action Taken"] || "--",
+              resp: d["Responsible"] || "--",
+            });
+          });
+        }
+      });
+
+      function wrapLines(ctx: CanvasRenderingContext2D, txt: string, maxW: number) {
+        const words = String(txt || "--").split(/\s+/);
+        const out: string[] = [];
+        let line = "";
+        words.forEach(w => {
+          const test = line ? line + " " + w : w;
+          if (ctx.measureText(test).width > maxW && line) { out.push(line); line = w; }
+          else line = test;
+        });
+        if (line) out.push(line);
+        return out.length ? out : ["--"];
+      }
+
+      const c = document.createElement("canvas");
+      c.width = targetW * 2;
+      c.height = targetH * 2;
+      const ctx = c.getContext("2d")!;
+      ctx.scale(2, 2);
+      ctx.imageSmoothingEnabled = true;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(0, 0, targetW, targetH);
+
+      ctx.fillStyle = "#17365d";
+      ctx.fillRect(0, 0, targetW, 28);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 12.5px Segoe UI, Arial, sans-serif";
+      ctx.fillText("PART 1: MINIFACTORY OVERALL LEVEL — 4M DEVIATION & ROOT CAUSE (ALL PRODUCTS / COMMON)  |  Unit: Qty (Nos) & Value", 12, 19);
+
+      const cols = [
+        { lbl: "Mini Factory", x: 10, w: 115 },
+        { lbl: "Cumm Delta (Qty)", x: 130, w: 125 },
+        { lbl: "Cumm Delta (Val)", x: 260, w: 130 },
+        { lbl: "Scope", x: 395, w: 145 },
+        { lbl: "4M", x: 545, w: 80 },
+        { lbl: "Issues / Root Cause", x: 630, w: 540 },
+        { lbl: "Action Taken", x: 1180, w: 515 },
+        { lbl: "Responsible", x: 1705, w: 165 },
+      ];
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(0, 28, targetW, 24);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+      cols.forEach(col => ctx.fillText(col.lbl, col.x, 44));
+
+      let ry = 52;
+      ctx.font = "11px Segoe UI, Arial, sans-serif";
+      rows.slice(0, 6).forEach((r, i) => {
+        const issL = wrapLines(ctx, r.issue, cols[5].w - 10);
+        const actL = wrapLines(ctx, r.action, cols[6].w - 10);
+        const rH = Math.max(24, Math.max(issL.length, actL.length) * 14 + 8);
+        if (ry + rH > targetH - 4) return;
+
+        ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#f8fafc";
+        ctx.fillRect(0, ry, targetW, rH);
+        ctx.strokeStyle = "#e2e8f0";
+        ctx.strokeRect(0, ry, targetW, rH);
+
+        ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(String(r.mf), cols[0].x, ry + 15);
+        ctx.fillStyle = String(r.cDeltaQ).startsWith("-") ? "#dc2626" : "#059669";
+        ctx.fillText(r.cDeltaQ, cols[1].x, ry + 15);
+        ctx.fillStyle = String(r.cDeltaV).startsWith("-") ? "#dc2626" : "#059669";
+        ctx.fillText(r.cDeltaV, cols[2].x, ry + 15);
+        ctx.fillStyle = "#475569";
+        ctx.fillText(String(r.scope).slice(0, 20), cols[3].x, ry + 15);
+        ctx.fillStyle = r.cat === "Machine" ? "#dc2626" : (r.cat === "Material" ? "#d97706" : "#2563eb");
+        ctx.fillText(r.cat, cols[4].x, ry + 15);
+
+        ctx.font = "11px Segoe UI, Arial, sans-serif";
+        ctx.fillStyle = "#0f172a";
+        issL.forEach((ln, li) => ctx.fillText(ln, cols[5].x, ry + 15 + li * 14));
+        actL.forEach((ln, li) => ctx.fillText(ln, cols[6].x, ry + 15 + li * 14));
+        ctx.fillText(String(r.resp), cols[7].x, ry + 15);
+
+        ry += rH;
+      });
+
+      return c.toDataURL("image/png");
+    }
+
+    function render4MProductQtyCardPng(targetW: number, targetH: number) {
+      const filteredParts = snap.parts.filter((r: any) => matchesMFAndLine(r.mf, r.line));
+      const sortedParts = [...filteredParts]
+        .sort((a: any, b: any) => a.delta_day_v - b.delta_day_v || a.delta_day_q - b.delta_day_q)
+        .slice(0, 8);
+
+      const c = document.createElement("canvas");
+      c.width = targetW * 2;
+      c.height = targetH * 2;
+      const ctx = c.getContext("2d")!;
+      ctx.scale(2, 2);
+      ctx.imageSmoothingEnabled = true;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(0, 0, targetW, targetH);
+
+      ctx.fillStyle = "#0f766e";
+      ctx.fillRect(0, 0, targetW, 28);
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 12.5px Segoe UI, Arial, sans-serif";
+      ctx.fillText(`PART 2: MINIFACTORY-WISE PRODUCT LEVEL — TOP 8 BY DATE DELTA VALUE (SELECTED DATE: ${snap.displayDate})  |  Unit : Qty`, 12, 19);
+
+      const cols = [
+        { lbl: "MF", x: 10 },
+        { lbl: "Product No.", x: 110 },
+        { lbl: "Product Name", x: 255 },
+        { lbl: "Day Plan (Qty)", x: 640 },
+        { lbl: "Day Actual (Qty)", x: 820 },
+        { lbl: "Date Delta (Qty)", x: 1005 },
+        { lbl: "Cumm Delta (Qty)", x: 1190 },
+        { lbl: "4M / Action", x: 1385 },
+      ];
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillRect(0, 28, targetW, 24);
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+      cols.forEach(col => ctx.fillText(col.lbl, col.x, 44));
+
+      const rowH = Math.max(22, Math.floor((targetH - 54) / Math.max(1, sortedParts.length)));
+      sortedParts.forEach((p: any, i: number) => {
+        const ry = 52 + i * rowH;
+        ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#f8fafc";
+        ctx.fillRect(0, ry, targetW, rowH);
+        ctx.strokeStyle = "#e2e8f0";
+        ctx.strokeRect(0, ry, targetW, rowH);
+
+        const firstDev = (p.devs && p.devs[0]) ? `${p.devs[0]["4M Category"] || ""}: ${p.devs[0]["Issues"] || p.devs[0]["Action Taken"] || "--"}` : "--";
+
+        ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+        ctx.fillStyle = "#0f172a";
+        ctx.fillText(String(p.mf), cols[0].x, ry + 15);
+        ctx.fillStyle = "#2563eb";
+        ctx.fillText(String(p.part), cols[1].x, ry + 15);
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "11px Segoe UI, Arial, sans-serif";
+        ctx.fillText(String(p.name).slice(0, 48), cols[2].x, ry + 15);
+        ctx.fillText(fmtQty(p.day_plan_q), cols[3].x, ry + 15);
+        ctx.fillStyle = "#059669";
+        ctx.fillText(fmtQty(p.day_act_q), cols[4].x, ry + 15);
+        ctx.fillStyle = p.delta_day_q < 0 ? "#dc2626" : "#059669";
+        ctx.fillText((p.delta_day_q >= 0 ? "+" : "") + fmtQty(p.delta_day_q), cols[5].x, ry + 15);
+        ctx.font = "bold 11px Segoe UI, Arial, sans-serif";
+        ctx.fillStyle = p.delta_cumm_q < 0 ? "#dc2626" : "#059669";
+        ctx.fillText((p.delta_cumm_q >= 0 ? "+" : "") + fmtQty(p.delta_cumm_q), cols[6].x, ry + 15);
+        ctx.font = "10.5px Segoe UI, Arial, sans-serif";
+        ctx.fillStyle = "#334155";
+        ctx.fillText(String(firstDev).slice(0, 56), cols[7].x, ry + 15);
+      });
+
+      return c.toDataURL("image/png");
+    }
+
+    const img4MPart1 = render4MMiniFactoryCardPng(1880, 265);
+    const img4MPart2 = render4MProductQtyCardPng(1880, 285);
+
+    let ddmmyyyy = snap.displayDate || "";
+    if (snap.selDate && snap.selDate.includes("-")) {
+      const parts = snap.selDate.split("-");
+      if (parts.length === 3) ddmmyyyy = `${parts[2]}-${parts[1]}-${parts[0]}`;
+    }
+    const mfScope = STATE.mf === "ALL" ? "All Mini Factories (MF1, MF2, MF3, Machining)" : `Mini Factory: ${STATE.mf}`;
+    const dateWorkLine = `Date: ${snap.displayDate}  |  Working: ${snap.elapsedWorkDays}/${snap.totWorkDays} (${snap.prorataPct}%)  |  ${mfScope}`;
+
+    const inToEmu = (v: number) => Math.round(v * 914400);
+
+    function makeParaXml(text: string, szPt: number, bold: boolean, colorHex: string, align = "l") {
+      if (!text) return `<a:p><a:pPr algn="${align}"/><a:endParaRPr lang="en-US" sz="${Math.round(szPt * 100)}"/></a:p>`;
+      return `<a:p><a:pPr algn="${align}"/><a:r><a:rPr lang="en-US" sz="${Math.round(szPt * 100)}" b="${bold ? "1" : "0"}"><a:solidFill><a:srgbClr val="${colorHex}"/></a:solidFill><a:latin typeface="Segoe UI"/></a:rPr><a:t>${xmlEsc(text)}</a:t></a:r></a:p>`;
+    }
+
+    function makeTextBoxXml(id: number, name: string, x: number, y: number, w: number, h: number, parasXml: string, fillHex: string | null = null) {
+      const fillXml = fillHex ? `<a:solidFill><a:srgbClr val="${fillHex}"/></a:solidFill>` : `<a:noFill/>`;
+      return `<p:sp>
+        <p:nvSpPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="${inToEmu(x)}" y="${inToEmu(y)}"/><a:ext cx="${inToEmu(w)}" cy="${inToEmu(h)}"/></a:xfrm>
+          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+          ${fillXml}<a:ln><a:noFill/></a:ln>
+        </p:spPr>
+        <p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720"/><a:lstStyle/>${parasXml}</p:txBody>
+      </p:sp>`;
+    }
+
+    function makeSlideHeaderXml(headerTitle: string, subLine: string, unitBadgeText: string, bgHex: string) {
+      return (
+        makeTextBoxXml(2, "HdrBg", 0, 0, 13.333, 0.64, makeParaXml("", 10, false, bgHex), bgHex) +
+        makeTextBoxXml(3, "HdrTitle", 0.22, 0.04, 9.6, 0.34, makeParaXml(headerTitle, 14.5, true, "FFFFFF", "l")) +
+        makeTextBoxXml(4, "HdrSub", 0.22, 0.36, 9.8, 0.25, makeParaXml(subLine, 9.5, false, "E2E8F0", "l")) +
+        makeTextBoxXml(5, "UnitBadge", 9.85, 0.10, 3.26, 0.44, makeParaXml(unitBadgeText, 12, true, "17365D", "c"), "FACC15")
+      );
+    }
+
+    function makePicXml(id: number, name: string, rId: string, x: number, y: number, w: number, h: number) {
+      return `<p:pic>
+        <p:nvPicPr><p:cNvPr id="${id}" name="${xmlEsc(name)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+        <p:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
+        <p:spPr><a:xfrm><a:off x="${inToEmu(x)}" y="${inToEmu(y)}"/><a:ext cx="${inToEmu(w)}" cy="${inToEmu(h)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+      </p:pic>`;
+    }
+
+    function wrapSlideXml(bgHex: string, shapesXml: string) {
+      return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld>
+    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="${bgHex}"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
+    <p:spTree>
+      <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
+      <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
+      ${shapesXml}
+    </p:spTree>
+  </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
+</p:sld>`;
+    }
+
+    const s1Shapes =
+      makeTextBoxXml(2, "Accent", 0, 0, 13.333, 0.25, makeParaXml("", 10, false, "17365D"), "17365D") +
+      makeTextBoxXml(3, "Title", 0.85, 2.25, 11.6, 1.4,
+        makeParaXml(`Daily Production Report : ${ddmmyyyy}`, 36, true, "17365D", "l") +
+        makeParaXml("EXECUTIVE PRODUCTION & CRM ROLLOVER UPDATE", 18, true, "2563EB", "l")
+      ) +
+      makeTextBoxXml(4, "Meta", 0.85, 3.85, 11.6, 1.0,
+        makeParaXml(dateWorkLine, 13, false, "475569", "l") +
+        makeParaXml("Metric : Value ( mINR) & Metric : Quantity (Nos)  |  4M Deviation & Root Cause", 12, true, "0F766E", "l")
+      ) +
+      makeTextBoxXml(5, "FooterBar", 0, 7.15, 13.333, 0.35,
+        makeParaXml("KSPG Automotive India Pvt. Ltd.  |  Daily Production MIS", 10, true, "FFFFFF", "r"),
+        "17365D"
+      );
+    const slide1Xml = wrapSlideXml("FFFFFF", s1Shapes);
+
+    const s2Shapes =
+      makeSlideHeaderXml(
+        "Daily Production performance report - Plant level",
+        dateWorkLine,
+        `Metric : Value (${scaleUnitLabel()})`,
+        "17365D"
+      ) +
+      (val1A ? makePicXml(6, "Val1A", "rId2", 0.22, 0.74, 6.38, 3.04) : "") +
+      (val1B ? makePicXml(7, "Val1B", "rId3", 0.22, 3.88, 6.38, 3.04) : "") +
+      (valWk ? makePicXml(8, "ValWk", "rId4", 6.72, 0.74, 6.38, 3.04) : "") +
+      (imgDeltaValChart ? makePicXml(9, "ValDeltaLine", "rId5", 6.72, 3.88, 6.38, 3.04) : "") +
+      makeTextBoxXml(10, "Ftr2L", 0.22, 7.05, 8.5, 0.35, makeParaXml("Value are based on Sales Rate", 10, true, "475569", "l")) +
+      makeTextBoxXml(11, "Ftr2R", 10.5, 7.05, 2.6, 0.35, makeParaXml("Value 1 / 2", 10, true, "17365D", "r"));
+    const slide2Xml = wrapSlideXml("F1F5F9", s2Shapes);
+
+    const s3Shapes =
+      makeSlideHeaderXml(
+        "Daily production performance report - Minifactory level",
+        dateWorkLine,
+        `Metric : Value (${scaleUnitLabel()})`,
+        "17365D"
+      ) +
+      (valM1 ? makePicXml(6, "ValM1", "rId2", 0.22, 0.74, 6.38, 3.04) : "") +
+      (valM2 ? makePicXml(7, "ValM2", "rId3", 6.72, 0.74, 6.38, 3.04) : "") +
+      (valM3 ? makePicXml(8, "ValM3", "rId4", 0.22, 3.88, 6.38, 3.04) : "") +
+      (valMC ? makePicXml(9, "ValMC", "rId5", 6.72, 3.88, 6.38, 3.04) : "") +
+      makeTextBoxXml(10, "Ftr3L", 0.22, 7.05, 8.5, 0.35, makeParaXml("Value are based on Sales Rate", 10, true, "475569", "l")) +
+      makeTextBoxXml(11, "Ftr3R", 10.5, 7.05, 2.6, 0.35, makeParaXml("Value 2 / 2", 10, true, "17365D", "r"));
+    const slide3Xml = wrapSlideXml("F1F5F9", s3Shapes);
+
+    const s4Shapes =
+      makeSlideHeaderXml(
+        "Daily Production performance report - Plant level",
+        dateWorkLine,
+        "Metric : Quantity (Nos)",
+        "0F766E"
+      ) +
+      (qty1A ? makePicXml(6, "Qty1A", "rId2", 0.22, 0.74, 6.38, 3.04) : "") +
+      (qty1B ? makePicXml(7, "Qty1B", "rId3", 0.22, 3.88, 6.38, 3.04) : "") +
+      (qtyWk ? makePicXml(8, "QtyWk", "rId4", 6.72, 0.74, 6.38, 3.04) : "") +
+      (imgDeltaQtyChart ? makePicXml(9, "QtyDeltaLine", "rId5", 6.72, 3.88, 6.38, 3.04) : "") +
+      makeTextBoxXml(10, "Ftr4L", 0.22, 7.05, 8.5, 0.35, makeParaXml("Quantity (Nos) — Production Plan vs MB51 Actuals", 10, true, "475569", "l")) +
+      makeTextBoxXml(11, "Ftr4R", 10.5, 7.05, 2.6, 0.35, makeParaXml("Quantity 1 / 2", 10, true, "0F766E", "r"));
+    const slide4Xml = wrapSlideXml("F1F5F9", s4Shapes);
+
+    const s5Shapes =
+      makeSlideHeaderXml(
+        "Daily production performance report - Minifactory level",
+        dateWorkLine,
+        "Metric : Quantity (Nos)",
+        "0F766E"
+      ) +
+      (qtyM1 ? makePicXml(6, "QtyM1", "rId2", 0.22, 0.74, 6.38, 3.04) : "") +
+      (qtyM2 ? makePicXml(7, "QtyM2", "rId3", 6.72, 0.74, 6.38, 3.04) : "") +
+      (qtyM3 ? makePicXml(8, "QtyM3", "rId4", 0.22, 3.88, 6.38, 3.04) : "") +
+      (qtyMC ? makePicXml(9, "QtyMC", "rId5", 6.72, 3.88, 6.38, 3.04) : "") +
+      makeTextBoxXml(10, "Ftr5L", 0.22, 7.05, 8.5, 0.35, makeParaXml("Quantity (Nos) — MF1, MF2, MF3 & Machining", 10, true, "475569", "l")) +
+      makeTextBoxXml(11, "Ftr5R", 10.5, 7.05, 2.6, 0.35, makeParaXml("Quantity 2 / 2", 10, true, "0F766E", "r"));
+    const slide5Xml = wrapSlideXml("F1F5F9", s5Shapes);
+
+    const s6Shapes =
+      makeSlideHeaderXml(
+        "4M Deviation & Root Cause — Minifactory & Product Level",
+        dateWorkLine,
+        "Unit : Qty",
+        "17365D"
+      ) +
+      (img4MPart1 ? makePicXml(6, "M4Part1", "rId2", 0.22, 0.72, 12.89, 2.98) : "") +
+      (img4MPart2 ? makePicXml(7, "M4Part2", "rId3", 0.22, 3.80, 12.89, 3.16) : "") +
+      makeTextBoxXml(8, "Ftr6L", 0.22, 7.05, 8.5, 0.35, makeParaXml("Part 1: MiniFactory Level  |  Part 2: MiniFactory-Wise Product Level Top 8 by Date Delta Val (Unit : Qty)", 10, true, "475569", "l")) +
+      makeTextBoxXml(9, "Ftr6R", 10.5, 7.05, 2.6, 0.35, makeParaXml("4M & Root Cause", 10, true, "17365D", "r"));
+    const slide6Xml = wrapSlideXml("F1F5F9", s6Shapes);
+
+    const s7Shapes =
+      makeTextBoxXml(2, "DiscHdr", 0.85, 1.5, 11.6, 0.7, makeParaXml("Disclaimer", 28, true, "17365D", "l")) +
+      makeTextBoxXml(3, "DiscBody", 0.85, 2.4, 11.6, 2.8,
+        makeParaXml(
+          "The contents of this document are to be considered confidential information, and may not be published, reproduced, copied, or disclosed to any unauthorized person. Rheinmetall does not guarantee the accuracy or completeness of the information contained in this document, nor of that contained in any other document provided at any other time. While this information has been prepared in good faith, no representation or warranty, express or implied, is or will be made, and no responsibility or liability is or will be accepted.",
+          14, false, "334155", "l"
+        )
+      ) +
+      makeTextBoxXml(4, "DiscFtr", 0.85, 6.85, 11.6, 0.4, makeParaXml(`© Rheinmetall  |  ${ddmmyyyy}`, 11, true, "64748B", "l"));
+    const slide7Xml = wrapSlideXml("FFFFFF", s7Shapes);
+
+    const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide3.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide4.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide5.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide6.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slides/slide7.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+  <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.slideLayout+xml"/>
+  <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
+  <Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-theme+xml"/>
+</Types>`;
+
+    const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>`;
+
+    const presXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>
+  <p:sldIdLst>
+    <p:sldId id="256" r:id="rId2"/>
+    <p:sldId id="257" r:id="rId3"/>
+    <p:sldId id="258" r:id="rId4"/>
+    <p:sldId id="259" r:id="rId5"/>
+    <p:sldId id="260" r:id="rId6"/>
+    <p:sldId id="261" r:id="rId7"/>
+    <p:sldId id="262" r:id="rId8"/>
+  </p:sldIdLst>
+  <p:sldSz cx="${inToEmu(13.333)}" cy="${inToEmu(7.5)}"/>
+  <p:notesSz cx="${inToEmu(7.5)}" cy="${inToEmu(10)}"/>
+</p:presentation>`;
+
+    const presRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+  <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide3.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide4.xml"/>
+  <Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide5.xml"/>
+  <Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide6.xml"/>
+  <Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide7.xml"/>
+</Relationships>`;
+
+    const masterXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+  <p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>
+  <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
+  <p:txStyles><p:titleStyle/><p:bodyStyle/><p:otherStyle/></p:txStyles>
+</p:sldMaster>`;
+
+    const masterRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
+</Relationships>`;
+
+    const layoutXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
+  <p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/></p:spTree></p:cSld>
+</p:sldLayout>`;
+
+    const layoutRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+</Relationships>`;
+
+    const themeXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office Theme">
+  <a:themeElements>
+    <a:clrScheme name="Office">
+      <a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1>
+      <a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="17365D"/></a:dk2>
+      <a:lt2><a:srgbClr val="F1F5F9"/></a:lt2>
+      <a:accent1><a:srgbClr val="2563EB"/></a:accent1>
+      <a:accent2><a:srgbClr val="0F766E"/></a:accent2>
+      <a:accent3><a:srgbClr val="EA580C"/></a:accent3>
+      <a:accent4><a:srgbClr val="7C3AED"/></a:accent4>
+      <a:accent5><a:srgbClr val="0284C7"/></a:accent5>
+      <a:accent6><a:srgbClr val="D97706"/></a:accent6>
+      <a:hlink><a:srgbClr val="0563C1"/></a:hlink>
+      <a:folHlink><a:srgbClr val="954F72"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="Office"><a:majorFont><a:latin typeface="Segoe UI"/></a:majorFont><a:minorFont><a:latin typeface="Segoe UI"/></a:minorFont></a:fontScheme>
+    <a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme>
+  </a:themeElements>
+</a:theme>`;
+
+    const baseSlideRels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+</Relationships>`;
+
+    const s2Rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${val1A ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/val1A.png"/>' : ""}
+  ${val1B ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/val1B.png"/>' : ""}
+  ${valWk ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valWk.png"/>' : ""}
+  ${imgDeltaValChart ? '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valDeltaLine.png"/>' : ""}
+</Relationships>`;
+
+    const s3Rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${valM1 ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valM1.png"/>' : ""}
+  ${valM2 ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valM2.png"/>' : ""}
+  ${valM3 ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valM3.png"/>' : ""}
+  ${valMC ? '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/valMC.png"/>' : ""}
+</Relationships>`;
+
+    const s4Rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${qty1A ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qty1A.png"/>' : ""}
+  ${qty1B ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qty1B.png"/>' : ""}
+  ${qtyWk ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyWk.png"/>' : ""}
+  ${imgDeltaQtyChart ? '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyDeltaLine.png"/>' : ""}
+</Relationships>`;
+
+    const s5Rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${qtyM1 ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyM1.png"/>' : ""}
+  ${qtyM2 ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyM2.png"/>' : ""}
+  ${qtyM3 ? '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyM3.png"/>' : ""}
+  ${qtyMC ? '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/qtyMC.png"/>' : ""}
+</Relationships>`;
+
+    const s6Rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+  ${img4MPart1 ? '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/m4Part1.png"/>' : ""}
+  ${img4MPart2 ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/m4Part2.png"/>' : ""}
+</Relationships>`;
+
+    const zipEntries: Array<{ name: string; data: string | Uint8Array }> = [
+      { name: "[Content_Types].xml", data: contentTypesXml },
+      { name: "_rels/.rels", data: rootRelsXml },
+      { name: "ppt/presentation.xml", data: presXml },
+      { name: "ppt/_rels/presentation.xml.rels", data: presRelsXml },
+      { name: "ppt/slideMasters/slideMaster1.xml", data: masterXml },
+      { name: "ppt/slideMasters/_rels/slideMaster1.xml.rels", data: masterRelsXml },
+      { name: "ppt/slideLayouts/slideLayout1.xml", data: layoutXml },
+      { name: "ppt/slideLayouts/_rels/slideLayout1.xml.rels", data: layoutRelsXml },
+      { name: "ppt/theme/theme1.xml", data: themeXml },
+      { name: "ppt/slides/slide1.xml", data: slide1Xml },
+      { name: "ppt/slides/_rels/slide1.xml.rels", data: baseSlideRels },
+      { name: "ppt/slides/slide2.xml", data: slide2Xml },
+      { name: "ppt/slides/_rels/slide2.xml.rels", data: s2Rels },
+      { name: "ppt/slides/slide3.xml", data: slide3Xml },
+      { name: "ppt/slides/_rels/slide3.xml.rels", data: s3Rels },
+      { name: "ppt/slides/slide4.xml", data: slide4Xml },
+      { name: "ppt/slides/_rels/slide4.xml.rels", data: s4Rels },
+      { name: "ppt/slides/slide5.xml", data: slide5Xml },
+      { name: "ppt/slides/_rels/slide5.xml.rels", data: s5Rels },
+      { name: "ppt/slides/slide6.xml", data: slide6Xml },
+      { name: "ppt/slides/_rels/slide6.xml.rels", data: s6Rels },
+      { name: "ppt/slides/slide7.xml", data: slide7Xml },
+      { name: "ppt/slides/_rels/slide7.xml.rels", data: baseSlideRels },
+    ];
+    if (val1A) zipEntries.push({ name: "ppt/media/val1A.png", data: dataUrlToUint8Array(val1A) });
+    if (val1B) zipEntries.push({ name: "ppt/media/val1B.png", data: dataUrlToUint8Array(val1B) });
+    if (valWk) zipEntries.push({ name: "ppt/media/valWk.png", data: dataUrlToUint8Array(valWk) });
+    if (imgDeltaValChart) zipEntries.push({ name: "ppt/media/valDeltaLine.png", data: dataUrlToUint8Array(imgDeltaValChart) });
+    if (valM1) zipEntries.push({ name: "ppt/media/valM1.png", data: dataUrlToUint8Array(valM1) });
+    if (valM2) zipEntries.push({ name: "ppt/media/valM2.png", data: dataUrlToUint8Array(valM2) });
+    if (valM3) zipEntries.push({ name: "ppt/media/valM3.png", data: dataUrlToUint8Array(valM3) });
+    if (valMC) zipEntries.push({ name: "ppt/media/valMC.png", data: dataUrlToUint8Array(valMC) });
+
+    if (qty1A) zipEntries.push({ name: "ppt/media/qty1A.png", data: dataUrlToUint8Array(qty1A) });
+    if (qty1B) zipEntries.push({ name: "ppt/media/qty1B.png", data: dataUrlToUint8Array(qty1B) });
+    if (qtyWk) zipEntries.push({ name: "ppt/media/qtyWk.png", data: dataUrlToUint8Array(qtyWk) });
+    if (imgDeltaQtyChart) zipEntries.push({ name: "ppt/media/qtyDeltaLine.png", data: dataUrlToUint8Array(imgDeltaQtyChart) });
+    if (qtyM1) zipEntries.push({ name: "ppt/media/qtyM1.png", data: dataUrlToUint8Array(qtyM1) });
+    if (qtyM2) zipEntries.push({ name: "ppt/media/qtyM2.png", data: dataUrlToUint8Array(qtyM2) });
+    if (qtyM3) zipEntries.push({ name: "ppt/media/qtyM3.png", data: dataUrlToUint8Array(qtyM3) });
+    if (qtyMC) zipEntries.push({ name: "ppt/media/qtyMC.png", data: dataUrlToUint8Array(qtyMC) });
+    if (img4MPart1) zipEntries.push({ name: "ppt/media/m4Part1.png", data: dataUrlToUint8Array(img4MPart1) });
+    if (img4MPart2) zipEntries.push({ name: "ppt/media/m4Part2.png", data: dataUrlToUint8Array(img4MPart2) });
+
+    const pptxBlob = buildStoredZipBlob(zipEntries);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(pptxBlob);
+    a.download = `Daily Production Report ${ddmmyyyy || "Executive_Update"}.pptx`;
+    a.click();
+  }
+
   async function runCrmRolloverAndDownload() {
     const btn = document.getElementById("btn-run-crm-rollover");
     if (btn) btn.textContent = "⏳ Generating Workbook...";
@@ -4327,6 +5729,10 @@ export async function bootDashboardEngine() {
     DEV_LIST = Array.isArray(DATA.deviations) ? [...DATA.deviations] : [];
     CALLOUT_NOTES = Array.isArray(DATA.callouts) ? [...DATA.callouts] : [];
     MANPOWER_ACTIONS = DATA.manpower_actions || {};
+    const kpiBtn = document.getElementById("btn-kpi-toggle");
+    if (kpiBtn) kpiBtn.textContent = STATE.kpiHidden ? "👁️ Show KPIs" : "👁️ Hide KPIs";
+    const selTgt = document.getElementById("sel-target-src") as HTMLSelectElement | null;
+    if (selTgt) selTgt.value = STATE.targetSrc;
     populateDropdowns();
     renderAll();
   }
@@ -4361,12 +5767,15 @@ export async function bootDashboardEngine() {
     filterPopoutTable,
     exportTableCSV,
     setPartStatusFilter,
+    togglePartsColPicker,
+    togglePartColVis,
     rmpmDrillDown,
     rmpmDrillUp,
     setRMPMWeek,
     renderRMPMSchedule,
     renderCRMTab,
     setDEUUnit,
+    setCRMSyncMode,
     setDEUViewMode,
     onMPYearChange,
     renderManpowerTab,
@@ -4379,11 +5788,15 @@ export async function bootDashboardEngine() {
     removeDashboardCallout,
     openNew4MModal,
     openEdit4MModal,
+    on4MScopeChange,
+    on4MPartSelectChange,
     close4MModal,
     save4MModal,
     delete4MModal,
     setSort,
     selectDateFromChart,
+    renderMissingPriceTab,
+    generateExecutivePresentation,
     runCrmRolloverAndDownload,
     openInputFolderModal,
     closeInputFolderModal,
