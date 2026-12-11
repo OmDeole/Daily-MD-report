@@ -62,7 +62,7 @@ export async function bootDashboardEngine() {
     sort: {
       qty: { col: "tot_month_plan_q", dir: "desc" },
       val: { col: "tot_month_plan_v", dir: "desc" },
-      parts: { col: "delta_cumm_q", dir: "asc" },
+      parts: { col: "delta_day_v", dir: "desc" },
       m4: { col: "delta_v", dir: "asc" },
     },
   };
@@ -1471,7 +1471,7 @@ export async function bootDashboardEngine() {
 
   function setCRMSyncMode(mode: string) {
     STATE.crmSyncMode = mode;
-    document.getElementById("btn-crm-sync-orig")?.classList.toggle("active", mode === "ORIG");
+    document.getElementById("btn-crm-sync-orig")?.classList.toggle("active", mode === "ORIGINAL");
     document.getElementById("btn-crm-sync-prod")?.classList.toggle("active", mode === "PROD_SYNC");
     renderDailyExecutiveUpdate();
   }
@@ -1718,7 +1718,7 @@ export async function bootDashboardEngine() {
       <rect x="${padL}" y="4" width="${fLeg}" height="${fLeg}" fill="#17365d" rx="2"/>
       <text x="${padL + fLeg + 5}" y="${4 + fLeg - 1}" fill="var(--text-main)" font-size="${fLeg}" font-weight="700">Base Plan</text>
       <rect x="${padL + fLeg + 82}" y="4" width="${fLeg}" height="${fLeg}" fill="#f59e0b" stroke="#b45309" stroke-width="0.9" rx="2"/>
-      <text x="${padL + fLeg + 88 + fLeg}" y="${4 + fLeg - 1}" fill="#b45309" font-size="${fLeg}" font-weight="800">Rollover Qty</text>
+      <text x="${padL + fLeg + 88 + fLeg}" y="${4 + fLeg - 1}" fill="#b45309" font-size="${fLeg}" font-weight="800">Rollover</text>
       <rect x="${padL + fLeg + 188}" y="4" width="${fLeg}" height="${fLeg}" fill="#0ea5e9" rx="2"/>
       <text x="${padL + fLeg + 194 + fLeg}" y="${4 + fLeg - 1}" fill="#0369a1" font-size="${fLeg}" font-weight="800">Actual</text>
     `;
