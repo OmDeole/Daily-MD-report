@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Sample IIS + ARR (Application Request Routing) web.config for Daily-MD-Report
+  when serving the built React frontend (`dist/`) from IIS and reverse-proxying
+  `/api/*` to the Django monolith backend (e.g. Waitress/Uvicorn/Daphne on 127.0.0.1:8000).
+
+  Notes:
+  1. Enable "Server Proxy Settings -> Enable proxy" in IIS Application Request Routing.
+  2. Enable "Preserve client IP / Host header" (or set USE_X_FORWARDED_HOST = True in Django).
+  3. MinIO (:9000 S3 API, :9001 Console) does NOT need to be exposed publicly via IIS
+     for file uploads/downloads — Django talks to http://127.0.0.1:9000 internally
+     and streams authorized downloads through `/api/download_input_file` & `/api/crm/download_xlsx`.
+-->
+<configuration>
+  <system.webServer>
+    <security>
+      <requestFiltering>
+        <!-- Allow up to 30 MB multipart Excel uploads (31457280 bytes) -->
+        <requestLimits maxAllowedContentLength="31457280" />
+      </requestFiltering>
+    </security>
+
+    <rewrite>
+      <rules>
+        <!-- 1. Proxy /api/* requests (with session cookies) to the Django monolith -->
+        <rule name="Proxy_MIS_API_to_Django" stopProcessing="true">
+          <match url="^api/(.*)" />
+          <action type="Rewrite" url="http://127.0.0.1:8000/api/{R:1}" appendQueryString="true" />
+        </rule>
+
+        <!-- 2. Optional: Proxy /admin/* if Django Admin is accessed on the same site -->
+        <rule name="Proxy_Django_Admin" stopProcessing="true">
+          <match url="^admin/(.*)" />
+          <action type="Rewrite" url="http://127.0.0.1:8000/admin/{R:1}" appendQueryString="true" />
+        </rule>
+
+        <!-- 3. SPA Fallback: serve static assets from dist/ directly, fallback to index.html -->
+        <rule name="React_SPA_Fallback" stopProcessing="true">
+          <match url=".*" />
+          <conditions logicalGrouping="MatchAll">
+            <add input="{REQUEST_FILENAME}" matchType="IsFile" negate="true" />
+            <add input="{REQUEST_FILENAME}" matchType="IsDirectory" negate="true" />
+          </conditions>
+          <action type="Rewrite" url="/index.html" />
+        </rule>
+      </rules>
+    </rewrite>
+  </system.webServer>
+</configuration>

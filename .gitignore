@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+!backend/.env.example
+
+# Python / Django backend local artifacts
+backend/.venv/
+backend/local_minio_fallback/
+backend/staticfiles/
+backend/*.sqlite3
+__pycache__/
+*.py[cod]
