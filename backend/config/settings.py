@@ -119,8 +119,9 @@ STATIC_ROOT = BASE_DIR / "staticfiles"
 USE_X_FORWARDED_HOST = True
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
-# Allow up to 30 MB request payloads for multi-workbook Excel uploads
-DATA_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
+# Allow full-folder uploads (up to 300 files / 120 MB payload, 30 MB per file)
+DATA_UPLOAD_MAX_NUMBER_FILES = 300
+DATA_UPLOAD_MAX_MEMORY_SIZE = 120 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

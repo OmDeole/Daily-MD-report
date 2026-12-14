@@ -34,13 +34,14 @@ def guess_excel_content_type(filename: str) -> str:
     return EXCEL_CONTENT_TYPES.get(ext, "application/octet-stream")
 
 
-def build_object_key(file_slot: str, safe_filename: str, is_generated: bool = False) -> str:
+def build_object_key(
+    period_ym: str, file_slot: str, safe_filename: str, is_generated: bool = False
+) -> str:
     prefix = str(getattr(settings, "MIS_MINIO_OBJECT_PREFIX", "daily-md-report")).strip("/")
     if is_generated:
-        return f"{prefix}/generated/{safe_filename}"
-    ym = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
+        return f"{prefix}/periods/{period_ym}/generated/{safe_filename}"
     short_uid = uuid.uuid4().hex[:10]
-    return f"{prefix}/inputs/{file_slot}/{ym}/{short_uid}_{safe_filename}"
+    return f"{prefix}/periods/{period_ym}/inputs/{file_slot}/{short_uid}_{safe_filename}"
 
 
 class MisObjectStorage:

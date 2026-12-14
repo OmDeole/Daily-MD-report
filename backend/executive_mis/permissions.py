@@ -129,6 +129,29 @@ def check_action_permission(
     )
 
 
+def check_period_create_access(request: HttpRequest) -> Optional[JsonResponse]:
+    """Allow creating/opening a monthly period if user has `manage_mis_periods` or any upload_* permission."""
+    if not is_auth_enforced():
+        return None
+    user = getattr(request, "user", None)
+    if not user or not user.is_authenticated:
+        return JsonResponse(
+            {"ok": False, "error": "Authentication required to create a monthly period."},
+            status=401,
+        )
+    if user.is_superuser or user.has_perm(f"{APP_LABEL}.manage_mis_periods"):
+        return None
+    if any(can_user_upload_slot(user, s) for s in FILE_SLOTS):
+        return None
+    return JsonResponse(
+        {
+            "ok": False,
+            "error": "Permission denied: your role cannot create new monthly reporting periods.",
+        },
+        status=403,
+    )
+
+
 def get_user_permissions_summary(user) -> Dict[str, object]:
     """Return a clean summary of which file slots and actions the current user can perform."""
     is_auth = bool(user and getattr(user, "is_authenticated", False))

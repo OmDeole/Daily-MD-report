@@ -1,7 +1,7 @@
 """
 One-command bootstrapper that imports an existing local `Input/` folder
-(all `.xlsx` workbooks + optional SQLite `executive_mis.db` 4M/Callouts/ManpowerActions)
-into MinIO + PostgreSQL and builds the active `DashboardSnapshot`.
+(either a single period folder `--period 2026-12` OR a multi-period `Input/Periods/<YYYY-MM>/`
+directory tree) into MinIO + PostgreSQL without seeding any dummy data.
 """
 from __future__ import annotations
 
@@ -14,19 +14,21 @@ from django.core.management.base import BaseCommand, CommandError
 
 from executive_mis.constants import (
     ALLOWED_EXCEL_EXTENSIONS,
-    GENERATED_CRM_REL_PATH,
-    resolve_upload_slot_and_rel_path,
+    is_valid_period_ym,
+    match_required_input_file,
+    normalize_period_ym,
 )
 from executive_mis.models import DashboardCallout, Deviation4M, ManpowerAction
 from executive_mis.services import (
     ingest_uploaded_excel_files,
     recompute_dashboard_snapshot,
+    register_period,
     sync_4m_deviations_to_minio,
 )
 
 
 class Command(BaseCommand):
-    help = "Import existing Input/ Excel workbooks and SQLite registers into MinIO + PostgreSQL."
+    help = "Import real Excel workbooks (and optional legacy SQLite rows) into MinIO + PostgreSQL."
 
     def add_arguments(self, parser) -> None:
         parser.add_argument(
@@ -34,6 +36,12 @@ class Command(BaseCommand):
             type=str,
             default="",
             help="Path to local Input folder (defaults to settings.MIS_INITIAL_INPUT_DIR).",
+        )
+        parser.add_argument(
+            "--period",
+            type=str,
+            default="",
+            help="Target period YYYY-MM when importing a flat Input folder (defaults to current/default period).",
         )
 
     def handle(self, *args, **options) -> None:
@@ -44,63 +52,77 @@ class Command(BaseCommand):
         if not input_dir.is_dir():
             raise CommandError(f"Input directory does not exist: {input_dir}")
 
-        self.stdout.write(f"Scanning Input folder: {input_dir}")
+        periods_subdir = input_dir / "Periods"
+        if periods_subdir.is_dir() and not options.get("period"):
+            period_dirs = [
+                (d.name, d)
+                for d in sorted(periods_subdir.iterdir())
+                if d.is_dir() and is_valid_period_ym(d.name)
+            ]
+            if period_dirs:
+                for pym, pdir in period_dirs:
+                    self._import_single_period_dir(pdir, pym)
+                return
 
-        # 1. Import existing SQLite `executive_mis.db` rows if present
-        sqlite_path = input_dir / "executive_mis.db"
+        target_ym = normalize_period_ym(options.get("period"))
+        self._import_single_period_dir(input_dir, target_ym)
+
+    def _import_single_period_dir(self, period_dir: Path, period_ym: str) -> None:
+        self.stdout.write(f"Scanning [{period_ym}] Input folder: {period_dir}")
+        register_period(period_ym)
+
+        sqlite_path = period_dir / "executive_mis.db"
         if sqlite_path.is_file():
-            self._import_legacy_sqlite(sqlite_path)
+            self._import_legacy_sqlite(sqlite_path, period_ym)
 
-        # 2. Group Excel files by subfolder and ingest into MinIO + PostgreSQL
-        batches_by_subfolder: dict[str, List[Tuple[str, bytes]]] = {}
-        for path in sorted(input_dir.rglob("*")):
+        files_with_bytes: List[Tuple[str, bytes]] = []
+        rel_paths: List[str] = []
+
+        for path in sorted(period_dir.rglob("*")):
             if not path.is_file() or path.name.startswith("~$"):
+                continue
+            if "Periods/" in path.relative_to(period_dir).as_posix():
                 continue
             if path.suffix.lower() not in ALLOWED_EXCEL_EXTENSIONS:
                 continue
-            if path.name.lower() == GENERATED_CRM_REL_PATH.lower():
+
+            rel = path.relative_to(period_dir).as_posix()
+            match = match_required_input_file(path.name, rel_path=rel)
+            if not match.matched:
+                self.stdout.write(self.style.WARNING(f"  Skipping '{rel}': {match.reason}"))
                 continue
 
-            rel = path.relative_to(input_dir).as_posix()
-            parent_sub = "" if "/" not in rel else rel.rsplit("/", 1)[0]
-            try:
-                resolve_upload_slot_and_rel_path(path.name, parent_sub)
-            except ValueError as exc:
-                self.stdout.write(self.style.WARNING(f"Skipping '{rel}': {exc}"))
-                continue
+            files_with_bytes.append((path.name, path.read_bytes()))
+            rel_paths.append(rel)
 
-            batches_by_subfolder.setdefault(parent_sub, []).append(
-                (path.name, path.read_bytes())
-            )
-
-        total_imported = 0
-        for subf, files_batch in batches_by_subfolder.items():
-            recs, _ = ingest_uploaded_excel_files(
-                files_with_bytes=files_batch,
-                raw_subfolder=subf,
+        created_recs = []
+        if files_with_bytes:
+            created_recs, _, _, _ = ingest_uploaded_excel_files(
+                files_with_bytes=files_with_bytes,
+                period_ym=period_ym,
+                rel_paths=rel_paths,
                 user=None,
                 recompute=False,
             )
-            total_imported += len(recs)
-            for r in recs:
+            for r in created_recs:
                 self.stdout.write(
-                    f"  -> Stored [{r.file_slot}] {r.rel_path} ({r.row_count} rows) in {r.storage_backend}://{r.minio_bucket}/{r.minio_object_key}"
+                    f"  -> Stored [{period_ym}][{r.file_slot}] {r.rel_path} ({r.row_count} rows)"
                 )
 
-        if Deviation4M.objects.exists():
-            sync_4m_deviations_to_minio()
+        if Deviation4M.objects.filter(period_ym=period_ym).exists():
+            sync_4m_deviations_to_minio(period_ym)
 
-        payload, _ = recompute_dashboard_snapshot(regenerate_crm_xlsx=True)
+        payload, _ = recompute_dashboard_snapshot(period_ym=period_ym, update_crm_db=True)
         self.stdout.write(
             self.style.SUCCESS(
-                f"Imported {total_imported} workbooks and built DashboardSnapshot "
-                f"(ref_date={payload['meta']['default_ref_date'] or '--'}, "
+                f"[{period_ym}] Imported {len(created_recs)} workbooks -> "
+                f"ref_date={payload['meta']['default_ref_date'] or '--'}, "
                 f"products={len(payload['products'])}, "
-                f"deviations={len(payload['deviations'])})."
+                f"deviations={len(payload['deviations'])}."
             )
         )
 
-    def _import_legacy_sqlite(self, sqlite_path: Path) -> None:
+    def _import_legacy_sqlite(self, sqlite_path: Path, period_ym: str) -> None:
         conn = sqlite3.connect(str(sqlite_path))
         conn.row_factory = sqlite3.Row
         try:
@@ -115,6 +137,7 @@ class Command(BaseCommand):
                 rows = cur.execute("SELECT * FROM deviations").fetchall()
                 for r in rows:
                     Deviation4M.objects.update_or_create(
+                        period_ym=period_ym,
                         entry_id=r["Entry_ID"],
                         defaults={
                             "key": r["Key"],
@@ -139,7 +162,8 @@ class Command(BaseCommand):
                 rows = cur.execute("SELECT * FROM callouts").fetchall()
                 for r in rows:
                     DashboardCallout.objects.update_or_create(
-                        id=r["id"],
+                        period_ym=period_ym,
+                        callout_id=r["id"],
                         defaults={
                             "section": r["section"],
                             "mf": r["mf"],
@@ -155,6 +179,7 @@ class Command(BaseCommand):
                 rows = cur.execute("SELECT * FROM manpower_actions").fetchall()
                 for r in rows:
                     ManpowerAction.objects.update_or_create(
+                        period_ym=period_ym,
                         emp_uid=r["emp_uid"],
                         defaults={
                             "unit": r["unit"],

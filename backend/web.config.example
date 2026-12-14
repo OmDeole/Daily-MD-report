@@ -2,7 +2,7 @@
 <!--
   Sample IIS + ARR (Application Request Routing) web.config for Daily-MD-Report
   when serving the built React frontend (`dist/`) from IIS and reverse-proxying
-  `/api/*` to the Django monolith backend (e.g. Waitress/Uvicorn/Daphne on 127.0.0.1:8000).
+  `/api/*` to the Django monolith backend (e.g. Waitress/Uvicorn/Daphne on 127.0.0.1:8006).
 
   Notes:
   1. Enable "Server Proxy Settings -> Enable proxy" in IIS Application Request Routing.
@@ -25,13 +25,13 @@
         <!-- 1. Proxy /api/* requests (with session cookies) to the Django monolith -->
         <rule name="Proxy_MIS_API_to_Django" stopProcessing="true">
           <match url="^api/(.*)" />
-          <action type="Rewrite" url="http://127.0.0.1:8000/api/{R:1}" appendQueryString="true" />
+          <action type="Rewrite" url="http://127.0.0.1:8006/api/{R:1}" appendQueryString="true" />
         </rule>
 
         <!-- 2. Optional: Proxy /admin/* if Django Admin is accessed on the same site -->
         <rule name="Proxy_Django_Admin" stopProcessing="true">
           <match url="^admin/(.*)" />
-          <action type="Rewrite" url="http://127.0.0.1:8000/admin/{R:1}" appendQueryString="true" />
+          <action type="Rewrite" url="http://127.0.0.1:8006/admin/{R:1}" appendQueryString="true" />
         </rule>
 
         <!-- 3. SPA Fallback: serve static assets from dist/ directly, fallback to index.html -->

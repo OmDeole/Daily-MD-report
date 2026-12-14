@@ -433,20 +433,22 @@ def load_mb52_plant_stock(mb52_wb: Optional[Dict[str, Any]]) -> Dict[str, float]
         return {}
 
 
-def generate_crm_rollover_workbook(
-    bundle: WorkbookBundle, ref_date_iso: Optional[str] = None
-) -> Tuple[Optional[Dict[str, Any]], Optional[bytes]]:
+def compute_crm_rollover_data(
+    bundle: WorkbookBundle, period_ym: str = "", ref_date_iso: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     crm_wb = bundle.singletons.get("crm")
     cal_wb = bundle.singletons.get("calendar")
     mb51_wb = bundle.singletons.get("mb51")
     if not crm_wb or not cal_wb or not mb51_wb:
-        return None, None
+        return None
 
     cal_records, _ = load_calendar_records(cal_wb)
     if not cal_records:
-        return None, None
+        return None
 
-    today_iso = ref_date_iso or (cal_records[-1]["date"] if cal_records else "")
+    mb51_rows = load_mb51_records(mb51_wb)
+    valid_dates = sorted({m["date"] for m in mb51_rows if m["date"]})
+    today_iso = ref_date_iso or (valid_dates[-1] if valid_dates else cal_records[0]["date"])
     date_to_week: Dict[str, int] = {c["date"]: c["week_no"] for c in cal_records}
     if today_iso in date_to_week:
         current_week = date_to_week[today_iso] or 1
@@ -454,7 +456,6 @@ def generate_crm_rollover_workbook(
         prior = [c for c in cal_records if c["date"] <= today_iso]
         current_week = prior[-1]["week_no"] if prior else cal_records[0]["week_no"]
 
-    mb51_rows = load_mb51_records(mb51_wb)
     actual_wk_map: Dict[str, float] = {}
     actual_day_map: Dict[str, float] = {}
     for m in mb51_rows:
@@ -604,30 +605,27 @@ def generate_crm_rollover_workbook(
         row_summary["Total_Actual_TD"] = num_round(tot_actual, 2)
         summary_rows.append(row_summary)
 
-    xlsx_bytes = write_sheets_of_dicts_to_xlsx_bytes(
-        [
-            ("Weekly_Rollover_Plan", summary_rows, None),
-            ("Daily_Distributed_Plan", daily_plan_rows, None),
-        ]
-    )
-
     rollover_meta = {
-        "meta": {
-            "today_date": today_iso,
-            "active_week": current_week,
-            "weeks": [
-                {
-                    "week_no": w,
-                    "range": wk_date_ranges.get(w, ""),
-                    "working_days": wk_working_days.get(w, 0),
-                }
-                for w in all_weeks
-            ],
-            "lines": sorted({r["Line"] for r in summary_rows}),
-        },
-        "rows": summary_rows,
+        "period_ym": period_ym,
+        "today_date": today_iso,
+        "active_week": current_week,
+        "weeks": [
+            {
+                "week_no": w,
+                "range": wk_date_ranges.get(w, ""),
+                "working_days": wk_working_days.get(w, 0),
+            }
+            for w in all_weeks
+        ],
+        "lines": sorted({r["Line"] for r in summary_rows}),
     }
-    return rollover_meta, xlsx_bytes
+    return {
+        "ref_date": today_iso,
+        "active_week": current_week,
+        "meta": rollover_meta,
+        "rows": summary_rows,
+        "daily_rows": daily_plan_rows,
+    }
 
 
 def read_all_production_plan_sheets(plan_wb: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1151,10 +1149,10 @@ def build_crm_rollover_payload(
                 continue
 
             if row_type_col is not None:
-                if row_type != "cb":
+                if row_type != "plan":
                     continue
             else:
-                if not any(v is not None and str(v).strip().lower() == "cb" for v in row):
+                if not any(v is not None and str(v).strip().lower() == "plan" for v in row):
                     continue
 
             base_wk_plans: Dict[int, float] = {}
@@ -1716,6 +1714,8 @@ def build_strict_data(
     deviations: Sequence[Dict[str, Any]],
     callouts: Sequence[Dict[str, Any]],
     mp_actions_map: Dict[str, Dict[str, str]],
+    period_ym: str = "",
+    period_label: str = "",
     input_dir_label: str = "/Input",
     default_fallback_date: str = "",
 ) -> Dict[str, Any]:
@@ -1726,16 +1726,70 @@ def build_strict_data(
         ("price", "Price.xlsx"),
     ]
     missing_required = [label for slot, label in required_slots if slot not in bundle.singletons]
+    cal_wb = bundle.singletons.get("calendar")
+    rmpm_wb = bundle.singletons.get("rmpm")
+    mb52_wb = bundle.singletons.get("mb52")
+
+    cal_records, total_working_days = load_calendar_records(cal_wb) if cal_wb else ([], 0)
+    filtered_deviations = [d for d in deviations if is_valid_mf(d.get("Mini Factory"))]
+
+    # Match updated code/server/engine.ts empty/partial period return when core 4 aren't all uploaded yet
+    if missing_required:
+        fallback_date = cal_records[0]["date"] if cal_records else default_fallback_date
+        manpower_payload = build_manpower_payload(
+            bundle,
+            mp_actions_map=mp_actions_map,
+            default_cutoff_iso=fallback_date,
+            folder_label=f"{input_dir_label.rstrip('/')}/Manpower Data",
+        )
+        rmpm_payload = build_critical_rmpm_payload(rmpm_wb, mb52_wb, [], fallback_date)
+        return {
+            "meta": {
+                "period_ym": period_ym,
+                "period_label": period_label,
+                "input_dir": input_dir_label,
+                "default_ref_date": fallback_date,
+                "total_working_days": total_working_days,
+                "minifactories": [],
+                "calendar": cal_records,
+                "has_crm_rollover": False,
+                "has_data": bool(rmpm_payload["available"] or manpower_payload["available"]),
+                "missing_files": missing_required,
+                "missing_required_files": missing_required,
+            },
+            "products": [],
+            "daily_events": [],
+            "deviations": filtered_deviations,
+            "callouts": list(callouts),
+            "manpower_actions": mp_actions_map,
+            "rmpm": rmpm_payload,
+            "crm": {
+                "available": False,
+                "cutoff_date": fallback_date,
+                "cutoff_week": 1,
+                "weeks": [],
+                "lines": [],
+                "rows": [],
+            },
+            "daily_exec": {
+                "cutoff_date": fallback_date,
+                "lines": [],
+                "part_daily": [],
+                "weekly": [],
+                "week_parts": [],
+                "crm_daily_act": [],
+                "calendar_weeks": [],
+            },
+            "manpower": manpower_payload,
+            "missing_price_exceptions": [],
+        }
 
     plan_wb = bundle.singletons.get("prod_plan")
     demand_wb = bundle.singletons.get("demand")
     mb51_wb = bundle.singletons.get("mb51")
     price_wb = bundle.singletons.get("price")
-    cal_wb = bundle.singletons.get("calendar")
     master_wb = bundle.singletons.get("master")
     crm_wb = bundle.singletons.get("crm")
-    rmpm_wb = bundle.singletons.get("rmpm")
-    mb52_wb = bundle.singletons.get("mb52")
 
     # A. Price.xlsx & Master.xlsx
     price_map: Dict[str, float] = {}
@@ -1786,9 +1840,6 @@ def build_strict_data(
                         "Line": clean_str(r.get(c_m_line)) if c_m_line else "",
                         "Minifactory": raw_mf if is_valid_mf(raw_mf) else "",
                     }
-
-    # B. Calendar.xlsx
-    cal_records, total_working_days = load_calendar_records(cal_wb) if cal_wb else ([], 0)
 
     # C. MB51.xlsx
     mb51_rows = load_mb51_records(mb51_wb) if mb51_wb else []
@@ -1866,7 +1917,11 @@ def build_strict_data(
             explicit_day_part_map[dk] = explicit_day_part_map.get(dk, 0.0) + pr["plan_qty"]
 
     valid_mb51_dates = sorted({m["date"] for m in mb51_rows if m["date"]})
-    default_ref_date = valid_mb51_dates[-1] if valid_mb51_dates else default_fallback_date
+    default_ref_date = (
+        valid_mb51_dates[-1]
+        if valid_mb51_dates
+        else (cal_records[0]["date"] if cal_records else default_fallback_date)
+    )
 
     # E2. CRM Weekly Rollover Payload
     crm_full = build_crm_rollover_payload(
@@ -2163,7 +2218,6 @@ def build_strict_data(
     ]
 
     minifactories = sorted({p["mf"] for p in product_catalog if is_valid_mf(p["mf"])})
-    filtered_deviations = [d for d in deviations if is_valid_mf(d.get("Mini Factory"))]
     rmpm_payload = build_critical_rmpm_payload(rmpm_wb, mb52_wb, mb51_rows, default_ref_date)
     manpower_payload = build_manpower_payload(
         bundle,
@@ -2181,6 +2235,8 @@ def build_strict_data(
 
     return {
         "meta": {
+            "period_ym": period_ym,
+            "period_label": period_label,
             "input_dir": input_dir_label,
             "default_ref_date": default_ref_date,
             "total_working_days": total_working_days,
@@ -2188,7 +2244,8 @@ def build_strict_data(
             "calendar": cal_records,
             "has_crm_rollover": bool(crm_full["available"]),
             "has_data": bool(product_catalog or rmpm_payload["available"] or manpower_payload["available"]),
-            "missing_required_files": missing_required,
+            "missing_files": [],
+            "missing_required_files": [],
         },
         "products": product_catalog,
         "daily_events": daily_part_events,

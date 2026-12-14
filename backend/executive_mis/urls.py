@@ -3,7 +3,6 @@ URL routes for `executive_mis`.
 
 Mount in your monolith's root `urls.py` as:
     path("api/", include("executive_mis.urls")),
-so the unchanged React frontend hits `/api/data`, `/api/upload_input_files`, etc.
 """
 from __future__ import annotations
 
@@ -14,6 +13,8 @@ from . import views
 app_name = "executive_mis"
 
 urlpatterns = [
+    path("periods", views.api_periods, name="api_periods"),
+    path("periods/create", views.api_periods_create, name="api_periods_create"),
     path("data", views.api_data, name="api_data"),
     path("save_4m", views.api_save_4m, name="api_save_4m"),
     path("delete_4m", views.api_delete_4m, name="api_delete_4m"),

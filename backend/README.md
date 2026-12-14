@@ -13,11 +13,13 @@ The React frontend remains **100% unchanged** — all `/api/*` paths and JSON co
    - System-generated workbooks (`CRM_Weekly_Rollover_Plan.xlsx` and `Executive_4M_Deviation_Log.xlsx`) are stored under `daily-md-report/generated/`.
    - Keeping raw workbooks in MinIO preserves an immutable audit trail, enables downloads in the **Input Folder & DB** modal, and supports **1-click version rollback** in Django Admin.
 
-2. **PostgreSQL — Parsed Workbook JSONB + Precomputed Snapshot + Live Registers**
-   - `InputFileUpload`: File slot, virtual `rel_path`, MinIO bucket/object key, SHA-256, uploader (`AUTH_USER_MODEL`), timestamp, `is_active`.
-   - `ParsedWorkbookData`: Normalized `{"SheetNames": [...], "Sheets": {...}}` JSONB for each active upload so synchronous recomputes read straight from PostgreSQL without re-downloading 15 Excel files from MinIO.
-   - `DashboardSnapshot`: Precomputed `build_strict_data()` payload (`key="active"`). Recomputed synchronously on upload under a PostgreSQL transaction advisory lock (`pg_advisory_xact_lock`).
-   - `Deviation4M`, `DashboardCallout`, `ManpowerAction`: Live interactive registers merged dynamically on `GET /api/data` in milliseconds.
+2. **PostgreSQL — Multi-Month Period Registry + Parsed JSONB + CRM Rollover DB + Live Registers**
+   - `ReportingPeriod`: Tracks monthly databases (`YYYY-MM`, e.g. `2026-12`, `2027-01`) across years.
+   - `InputFileUpload`: Period-scoped file slot, virtual `rel_path`, MinIO bucket/object key (`periods/<period_ym>/...`), SHA-256, uploader (`AUTH_USER_MODEL`), timestamp, `is_active`.
+   - `ParsedWorkbookData`: Normalized `{"SheetNames": [...], "Sheets": {...}}` JSONB per active upload so synchronous recomputes read straight from PostgreSQL.
+   - `CrmRolloverOutput`: Persists computed CRM Weekly Rollover outputs directly in PostgreSQL per period (no `CRM_Weekly_Rollover_Plan.xlsx` file generated on disk).
+   - `DashboardSnapshot`: Precomputed `build_strict_data()` payload per `period_ym`. Recomputed synchronously on upload under a PostgreSQL transaction advisory lock (`pg_advisory_xact_lock`).
+   - `Deviation4M`, `DashboardCallout`, `ManpowerAction`: Per-month live interactive registers merged dynamically on `GET /api/data?period=YYYY-MM`.
 
 3. **Role-Based File Upload Permissions (`django.contrib.auth` `Group` + `Permission`)**
    - Each Excel file slot has its own Django permission on `InputFileUpload`.
@@ -41,8 +43,9 @@ INSTALLED_APPS = [
     "executive_mis",
 ]
 
-# Allow up to 30 MB multipart Excel uploads
-DATA_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
+# Allow full-folder uploads (up to 300 files / 120 MB payload, 30 MB per file)
+DATA_UPLOAD_MAX_NUMBER_FILES = 300
+DATA_UPLOAD_MAX_MEMORY_SIZE = 120 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 30 * 1024 * 1024
 
 # --- Executive MIS Storage (MinIO S3 API on :9000) ---
@@ -144,5 +147,5 @@ cp .env.example .env
 .venv/bin/python manage.py setup_mis_roles
 .venv/bin/python manage.py import_input_folder
 .venv/bin/python manage.py test executive_mis
-.venv/bin/python manage.py runserver 3000
+.venv/bin/python manage.py runserver 0.0.0.0:8006
 ```
