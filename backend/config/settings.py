@@ -150,8 +150,10 @@ MIS_INITIAL_INPUT_DIR = Path(
 )
 
 # Auth & Django Groups/Permissions enforcement
-MIS_ENFORCE_AUTH = _env_bool("MIS_ENFORCE_AUTH", True)
-MIS_ALLOW_ANONYMOUS_READ = _env_bool("MIS_ALLOW_ANONYMOUS_READ", False)
+# Default False for standalone deployment (anyone can view & upload);
+# set MIS_ENFORCE_AUTH=True when merged into the authenticated monolith.
+MIS_ENFORCE_AUTH = _env_bool("MIS_ENFORCE_AUTH", False)
+MIS_ALLOW_ANONYMOUS_READ = _env_bool("MIS_ALLOW_ANONYMOUS_READ", True)
 MIS_REQUIRE_CSRF = _env_bool("MIS_REQUIRE_CSRF", False)
 
 # Default reference date fallback when MB51 has no dates yet (empty = no dummy date)

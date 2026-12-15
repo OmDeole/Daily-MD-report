@@ -20,7 +20,7 @@ from .constants import ACTION_PERMISSIONS, APP_LABEL, FILE_SLOTS, FileSlotSpec
 
 
 def is_auth_enforced() -> bool:
-    return bool(getattr(settings, "MIS_ENFORCE_AUTH", True))
+    return bool(getattr(settings, "MIS_ENFORCE_AUTH", False))
 
 
 def check_read_access(request: HttpRequest) -> Optional[JsonResponse]:

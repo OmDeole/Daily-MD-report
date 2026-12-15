@@ -490,6 +490,21 @@ class ExecutiveMisBackendTests(TestCase):
         self.assertEqual(res.status_code, 200, res.content)
         self.assertTrue(res.json()["ok"])
 
+    def test_standalone_open_mode_allows_anonymous_view_and_upload(self) -> None:
+        """When MIS_ENFORCE_AUTH=False (standalone deployment), anyone can view and upload without login."""
+        with override_settings(MIS_ENFORCE_AUTH=False):
+            anon_client = Client(enforce_csrf_checks=True)
+            self.assertEqual(anon_client.get("/api/data?period=2026-12").status_code, 200)
+            self.assertEqual(anon_client.get("/api/input_files?period=2026-12").status_code, 200)
+            up = anon_client.post(
+                "/api/upload_input_files",
+                data={
+                    "period": "2026-12",
+                    "files": [SimpleUploadedFile("Price.xlsx", self.fixtures["Price.xlsx"])],
+                },
+            )
+            self.assertEqual(up.status_code, 200, up.content)
+
     def test_minio_s3_client_bucket_autocreate_and_roundtrip(self) -> None:
         from botocore.exceptions import ClientError
         from .storage import MisObjectStorage

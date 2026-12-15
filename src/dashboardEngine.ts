@@ -345,9 +345,9 @@ export async function bootDashboardEngine() {
     const mfMap: Record<string, any> = {};
     filteredParts.forEach((r: any) => {
       dayPlanQ += r.day_plan_q; dayPlanV += r.day_plan_v;
-      dayActQ += r.day_act_q;   dayActV += r.day_act_v;
+      dayActQ += r.day_act_q; dayActV += r.day_act_v;
       cummPlanQ += r.cumm_plan_q; cummPlanV += r.cumm_plan_v;
-      cummActQ += r.cumm_act_q;   cummActV += r.cumm_act_v;
+      cummActQ += r.cumm_act_q; cummActV += r.cumm_act_v;
       prorataQ += r.prorata_q;
       monthPlanQ += r.tot_month_plan_q;
 
@@ -3639,17 +3639,17 @@ export async function bootDashboardEngine() {
     if (thQty) {
       thQty.innerHTML = `
         <tr>
-          <th onclick="setSort('qty','mf')">Mini Factory ${sortIcon('qty','mf')}</th>
-          <th class="num" onclick="setSort('qty','tot_month_plan_q')">Month Plan ${sortIcon('qty','tot_month_plan_q')}</th>
-          <th class="num" onclick="setSort('qty','day_plan_q')">Day Plan ${sortIcon('qty','day_plan_q')}</th>
-          <th class="num" onclick="setSort('qty','day_act_q')">Day Actual ${sortIcon('qty','day_act_q')}</th>
-          <th class="num" onclick="setSort('qty','cumm_plan_q')">Cumm Plan ${sortIcon('qty','cumm_plan_q')}</th>
-          ${showProrata ? `<th class="num" onclick="setSort('qty','prorata_q')">Prorata Plan ${sortIcon('qty','prorata_q')}</th>` : ''}
-          <th class="num" onclick="setSort('qty','cumm_act_q')">Cumm Actual ${sortIcon('qty','cumm_act_q')}</th>
-          <th class="num" onclick="setSort('qty','delta_cumm_q')">Cumm Delta ${sortIcon('qty','delta_cumm_q')}</th>
-          <th class="num" onclick="setSort('qty','ach_q_pct')">Ach % ${sortIcon('qty','ach_q_pct')}</th>
-          <th class="num" onclick="setSort('qty','cur_rate_q')">Cur Rate/d ${sortIcon('qty','cur_rate_q')}</th>
-          <th class="num" onclick="setSort('qty','ask_rate_q')">Ask Rate/d ${sortIcon('qty','ask_rate_q')}</th>
+          <th onclick="setSort('qty','mf')">Mini Factory ${sortIcon('qty', 'mf')}</th>
+          <th class="num" onclick="setSort('qty','tot_month_plan_q')">Month Plan ${sortIcon('qty', 'tot_month_plan_q')}</th>
+          <th class="num" onclick="setSort('qty','day_plan_q')">Day Plan ${sortIcon('qty', 'day_plan_q')}</th>
+          <th class="num" onclick="setSort('qty','day_act_q')">Day Actual ${sortIcon('qty', 'day_act_q')}</th>
+          <th class="num" onclick="setSort('qty','cumm_plan_q')">Cumm Plan ${sortIcon('qty', 'cumm_plan_q')}</th>
+          ${showProrata ? `<th class="num" onclick="setSort('qty','prorata_q')">Prorata Plan ${sortIcon('qty', 'prorata_q')}</th>` : ''}
+          <th class="num" onclick="setSort('qty','cumm_act_q')">Cumm Actual ${sortIcon('qty', 'cumm_act_q')}</th>
+          <th class="num" onclick="setSort('qty','delta_cumm_q')">Cumm Delta ${sortIcon('qty', 'delta_cumm_q')}</th>
+          <th class="num" onclick="setSort('qty','ach_q_pct')">Ach % ${sortIcon('qty', 'ach_q_pct')}</th>
+          <th class="num" onclick="setSort('qty','cur_rate_q')">Cur Rate/d ${sortIcon('qty', 'cur_rate_q')}</th>
+          <th class="num" onclick="setSort('qty','ask_rate_q')">Ask Rate/d ${sortIcon('qty', 'ask_rate_q')}</th>
         </tr>
       `;
     }
@@ -3716,17 +3716,17 @@ export async function bootDashboardEngine() {
     if (thVal) {
       thVal.innerHTML = `
         <tr>
-          <th onclick="setSort('val','mf')">Mini Factory ${sortIcon('val','mf')}</th>
-          <th class="num" onclick="setSort('val','tot_month_plan_v')">Month Val ${sortIcon('val','tot_month_plan_v')}</th>
-          <th class="num" onclick="setSort('val','day_plan_v')">Day Plan Val ${sortIcon('val','day_plan_v')}</th>
-          <th class="num" onclick="setSort('val','day_act_v')">Day Act Val ${sortIcon('val','day_act_v')}</th>
-          <th class="num" onclick="setSort('val','cumm_plan_v')">Cumm Plan Val ${sortIcon('val','cumm_plan_v')}</th>
-          ${showProrata ? `<th class="num" onclick="setSort('val','prorata_v')">Prorata Val ${sortIcon('val','prorata_v')}</th>` : ''}
-          <th class="num" onclick="setSort('val','cumm_act_v')">Cumm Act Val ${sortIcon('val','cumm_act_v')}</th>
-          <th class="num" onclick="setSort('val','delta_cumm_v')">Cumm Delta Val ${sortIcon('val','delta_cumm_v')}</th>
-          <th class="num" onclick="setSort('val','ach_v_pct')">Ach % ${sortIcon('val','ach_v_pct')}</th>
-          <th class="num" onclick="setSort('val','cur_rate_v')">Cur Val/d ${sortIcon('val','cur_rate_v')}</th>
-          <th class="num" onclick="setSort('val','ask_rate_v')">Ask Val/d ${sortIcon('val','ask_rate_v')}</th>
+          <th onclick="setSort('val','mf')">Mini Factory ${sortIcon('val', 'mf')}</th>
+          <th class="num" onclick="setSort('val','tot_month_plan_v')">Month Val ${sortIcon('val', 'tot_month_plan_v')}</th>
+          <th class="num" onclick="setSort('val','day_plan_v')">Day Plan Val ${sortIcon('val', 'day_plan_v')}</th>
+          <th class="num" onclick="setSort('val','day_act_v')">Day Act Val ${sortIcon('val', 'day_act_v')}</th>
+          <th class="num" onclick="setSort('val','cumm_plan_v')">Cumm Plan Val ${sortIcon('val', 'cumm_plan_v')}</th>
+          ${showProrata ? `<th class="num" onclick="setSort('val','prorata_v')">Prorata Val ${sortIcon('val', 'prorata_v')}</th>` : ''}
+          <th class="num" onclick="setSort('val','cumm_act_v')">Cumm Act Val ${sortIcon('val', 'cumm_act_v')}</th>
+          <th class="num" onclick="setSort('val','delta_cumm_v')">Cumm Delta Val ${sortIcon('val', 'delta_cumm_v')}</th>
+          <th class="num" onclick="setSort('val','ach_v_pct')">Ach % ${sortIcon('val', 'ach_v_pct')}</th>
+          <th class="num" onclick="setSort('val','cur_rate_v')">Cur Val/d ${sortIcon('val', 'cur_rate_v')}</th>
+          <th class="num" onclick="setSort('val','ask_rate_v')">Ask Val/d ${sortIcon('val', 'ask_rate_v')}</th>
         </tr>
       `;
     }
@@ -3940,20 +3940,20 @@ export async function bootDashboardEngine() {
     if (thParts) {
       let thHtml = "<tr>";
       if (isVis("add4m")) thHtml += `<th class="center">4M Input</th>`;
-      if (isVis("mf")) thHtml += `<th onclick="setSort('parts','mf')">Mini Factory ${sortIcon('parts','mf')}</th>`;
-      if (isVis("part")) thHtml += `<th onclick="setSort('parts','part')">Product Number ${sortIcon('parts','part')}</th>`;
-      if (isVis("name")) thHtml += `<th onclick="setSort('parts','name')">Product Name ${sortIcon('parts','name')}</th>`;
-      if (isVis("unit_price")) thHtml += `<th class="num" onclick="setSort('parts','unit_price')">Unit Price ${sortIcon('parts','unit_price')}</th>`;
-      if (isVis("tot_month_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','tot_month_plan_q')">Month Plan ${sortIcon('parts','tot_month_plan_q')}</th>`;
-      if (isVis("day_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','day_plan_q')">Day Plan ${sortIcon('parts','day_plan_q')}</th>`;
-      if (isVis("day_act_q")) thHtml += `<th class="num" onclick="setSort('parts','day_act_q')">Day Actual ${sortIcon('parts','day_act_q')}</th>`;
-      if (isVis("cumm_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_plan_q')">Cumm Plan ${sortIcon('parts','cumm_plan_q')}</th>`;
-      if (isVis("prorata_q")) thHtml += `<th class="num" onclick="setSort('parts','prorata_q')">Prorata Plan ${sortIcon('parts','prorata_q')}</th>`;
-      if (isVis("cumm_act_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_q')">Cumm Actual ${sortIcon('parts','cumm_act_q')}</th>`;
-      if (isVis("delta_cumm_q")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_q')">Cumm Delta ${sortIcon('parts','delta_cumm_q')}</th>`;
-      if (isVis("cumm_act_v")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_v')">Cumm Act Val ${sortIcon('parts','cumm_act_v')}</th>`;
-      if (isVis("delta_cumm_v")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_v')">Cumm Delta Val ${sortIcon('parts','delta_cumm_v')}</th>`;
-      if (isVis("ach_cumm_pct")) thHtml += `<th class="num" onclick="setSort('parts','ach_cumm_pct')">Ach % ${sortIcon('parts','ach_cumm_pct')}</th>`;
+      if (isVis("mf")) thHtml += `<th onclick="setSort('parts','mf')">Mini Factory ${sortIcon('parts', 'mf')}</th>`;
+      if (isVis("part")) thHtml += `<th onclick="setSort('parts','part')">Product Number ${sortIcon('parts', 'part')}</th>`;
+      if (isVis("name")) thHtml += `<th onclick="setSort('parts','name')">Product Name ${sortIcon('parts', 'name')}</th>`;
+      if (isVis("unit_price")) thHtml += `<th class="num" onclick="setSort('parts','unit_price')">Unit Price ${sortIcon('parts', 'unit_price')}</th>`;
+      if (isVis("tot_month_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','tot_month_plan_q')">Month Plan ${sortIcon('parts', 'tot_month_plan_q')}</th>`;
+      if (isVis("day_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','day_plan_q')">Day Plan ${sortIcon('parts', 'day_plan_q')}</th>`;
+      if (isVis("day_act_q")) thHtml += `<th class="num" onclick="setSort('parts','day_act_q')">Day Actual ${sortIcon('parts', 'day_act_q')}</th>`;
+      if (isVis("cumm_plan_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_plan_q')">Cumm Plan ${sortIcon('parts', 'cumm_plan_q')}</th>`;
+      if (isVis("prorata_q")) thHtml += `<th class="num" onclick="setSort('parts','prorata_q')">Prorata Plan ${sortIcon('parts', 'prorata_q')}</th>`;
+      if (isVis("cumm_act_q")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_q')">Cumm Actual ${sortIcon('parts', 'cumm_act_q')}</th>`;
+      if (isVis("delta_cumm_q")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_q')">Cumm Delta ${sortIcon('parts', 'delta_cumm_q')}</th>`;
+      if (isVis("cumm_act_v")) thHtml += `<th class="num" onclick="setSort('parts','cumm_act_v')">Cumm Act Val ${sortIcon('parts', 'cumm_act_v')}</th>`;
+      if (isVis("delta_cumm_v")) thHtml += `<th class="num" onclick="setSort('parts','delta_cumm_v')">Cumm Delta Val ${sortIcon('parts', 'delta_cumm_v')}</th>`;
+      if (isVis("ach_cumm_pct")) thHtml += `<th class="num" onclick="setSort('parts','ach_cumm_pct')">Ach % ${sortIcon('parts', 'ach_cumm_pct')}</th>`;
       if (isVis("dev_notes")) thHtml += `<th>4M Issues, Action Plan &amp; Escalation</th>`;
       thHtml += "</tr>";
       thParts.innerHTML = thHtml;
@@ -4045,19 +4045,19 @@ export async function bootDashboardEngine() {
     if (th4m) {
       th4m.innerHTML = `
         <tr>
-          <th onclick="setSort('m4','Level')">Level ${sortIcon('m4','Level')}</th>
-          <th onclick="setSort('m4','Mini Factory')">Mini Factory ${sortIcon('m4','Mini Factory')}</th>
-          <th onclick="setSort('m4','Product Number')">Product Number ${sortIcon('m4','Product Number')}</th>
-          <th onclick="setSort('m4','Product Name')">Product Name ${sortIcon('m4','Product Name')}</th>
-          <th class="num" onclick="setSort('m4','delta_q')">Cumm Delta (Qty) ${sortIcon('m4','delta_q')}</th>
-          <th class="num" onclick="setSort('m4','delta_v')">Cumm Delta Val ${sortIcon('m4','delta_v')}</th>
-          <th class="center" onclick="setSort('m4','4M Category')">4M Category ${sortIcon('m4','4M Category')}</th>
-          <th onclick="setSort('m4','Issues')">Issues ${sortIcon('m4','Issues')}</th>
-          <th onclick="setSort('m4','Action Taken')">Action Taken ${sortIcon('m4','Action Taken')}</th>
-          <th onclick="setSort('m4','Responsible')">Responsible ${sortIcon('m4','Responsible')}</th>
-          <th onclick="setSort('m4','Target Date')">Target Date ${sortIcon('m4','Target Date')}</th>
-          <th class="center" onclick="setSort('m4','Recoverable')">Recoverable? ${sortIcon('m4','Recoverable')}</th>
-          <th class="center" onclick="setSort('m4','Escalation')">Escalation ${sortIcon('m4','Escalation')}</th>
+          <th onclick="setSort('m4','Level')">Level ${sortIcon('m4', 'Level')}</th>
+          <th onclick="setSort('m4','Mini Factory')">Mini Factory ${sortIcon('m4', 'Mini Factory')}</th>
+          <th onclick="setSort('m4','Product Number')">Product Number ${sortIcon('m4', 'Product Number')}</th>
+          <th onclick="setSort('m4','Product Name')">Product Name ${sortIcon('m4', 'Product Name')}</th>
+          <th class="num" onclick="setSort('m4','delta_q')">Cumm Delta (Qty) ${sortIcon('m4', 'delta_q')}</th>
+          <th class="num" onclick="setSort('m4','delta_v')">Cumm Delta Val ${sortIcon('m4', 'delta_v')}</th>
+          <th class="center" onclick="setSort('m4','4M Category')">4M Category ${sortIcon('m4', '4M Category')}</th>
+          <th onclick="setSort('m4','Issues')">Issues ${sortIcon('m4', 'Issues')}</th>
+          <th onclick="setSort('m4','Action Taken')">Action Taken ${sortIcon('m4', 'Action Taken')}</th>
+          <th onclick="setSort('m4','Responsible')">Responsible ${sortIcon('m4', 'Responsible')}</th>
+          <th onclick="setSort('m4','Target Date')">Target Date ${sortIcon('m4', 'Target Date')}</th>
+          <th class="center" onclick="setSort('m4','Recoverable')">Recoverable? ${sortIcon('m4', 'Recoverable')}</th>
+          <th class="center" onclick="setSort('m4','Escalation')">Escalation ${sortIcon('m4', 'Escalation')}</th>
           <th class="center">Edit</th>
         </tr>
       `;
