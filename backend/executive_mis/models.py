@@ -17,7 +17,79 @@ import uuid
 from django.conf import settings
 from django.db import models
 
-from .constants import ALL_INPUT_MODEL_PERMISSIONS
+from .constants import ALL_INPUT_MODEL_PERMISSIONS, ROLE_LABELS
+
+
+class MisUserScope(models.Model):
+    """
+    Plant Role, Mini-Factory, and Shift scope linked 1:1 to Django's `AUTH_USER_MODEL`.
+    Integrates seamlessly with existing monolith Django users and Groups.
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="mis_scope",
+    )
+    full_name = models.CharField(max_length=120, blank=True, default="")
+    role = models.CharField(max_length=40, default="OPERATION_HEAD", db_index=True)
+    assigned_mf = models.CharField(max_length=32, default="ALL")
+    assigned_shift = models.CharField(max_length=8, default="ALL")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "MIS User Role & Scope"
+        verbose_name_plural = "MIS User Roles & Scopes"
+
+    def to_safe_user(self, session_shift: str = "ALL") -> dict:
+        u = self.user
+        eff_shift = self.assigned_shift
+        if self.role in ("TEAM_LEADER", "SHIFT_SUPERVISOR"):
+            sh = str(session_shift or "ALL").strip().upper()
+            eff_shift = sh if sh in ("A", "B", "C") else "A"
+        else:
+            eff_shift = "ALL"
+        display_name = (
+            self.full_name
+            or u.get_full_name().strip()
+            or u.get_username()
+        )
+        return {
+            "user_id": f"USR_{u.pk}",
+            "username": u.get_username(),
+            "full_name": display_name,
+            "role": self.role,
+            "role_label": ROLE_LABELS.get(self.role, self.role),
+            "assigned_mf": self.assigned_mf or "ALL",
+            "assigned_shift": eff_shift,
+            "is_active": 1 if u.is_active else 0,
+            "created_at": u.date_joined.isoformat() if u.date_joined else "",
+            "updated_at": self.updated_at.isoformat() if self.updated_at else "",
+        }
+
+    def __str__(self) -> str:
+        return f"{self.user.get_username()} [{self.role} | MF={self.assigned_mf} | Shift={self.assigned_shift}]"
+
+
+class MisAuthToken(models.Model):
+    """Bearer session token backing SPA `Authorization: Bearer ...` alongside Django sessions."""
+
+    token_hash = models.CharField(max_length=64, primary_key=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="mis_auth_tokens",
+    )
+    session_shift = models.CharField(max_length=8, default="ALL")
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        verbose_name = "MIS API Auth Token"
+        verbose_name_plural = "MIS API Auth Tokens"
+
+    def __str__(self) -> str:
+        return f"Token<{self.user.get_username()} shift={self.session_shift}>"
 
 
 class ReportingPeriod(models.Model):
@@ -218,6 +290,22 @@ class Deviation4M(models.Model):
         on_delete=models.SET_NULL,
         related_name="mis_4m_updates",
     )
+    shift = models.CharField(max_length=8, default="ALL")
+    entry_date = models.CharField(max_length=32, blank=True, default="")
+    workflow_status = models.CharField(max_length=40, default="PENDING_MF_MANAGER", db_index=True)
+    created_by = models.CharField(max_length=120, blank=True, default="")
+    created_by_role = models.CharField(max_length=40, blank=True, default="")
+    supervisor_by = models.CharField(max_length=120, blank=True, default="")
+    supervisor_remark = models.TextField(blank=True, default="")
+    coordinator_decision = models.CharField(max_length=32, blank=True, default="")
+    coordinator_by = models.CharField(max_length=120, blank=True, default="")
+    coordinator_remark = models.TextField(blank=True, default="")
+    mf_manager_by = models.CharField(max_length=120, blank=True, default="")
+    mf_manager_remark = models.TextField(blank=True, default="")
+    plant_head_by = models.CharField(max_length=120, blank=True, default="")
+    plant_head_remark = models.TextField(blank=True, default="")
+    op_head_by = models.CharField(max_length=120, blank=True, default="")
+    op_head_remark = models.TextField(blank=True, default="")
 
     class Meta:
         ordering = ["-updated_at_display", "-updated_at"]
@@ -246,6 +334,22 @@ class Deviation4M(models.Model):
             "Escalation": self.escalation,
             "Status": self.status,
             "Updated At": self.updated_at_display,
+            "Shift": self.shift or "ALL",
+            "Entry_Date": self.entry_date or "",
+            "Workflow_Status": self.workflow_status or "PENDING_MF_MANAGER",
+            "Created_By": self.created_by or "",
+            "Created_By_Role": self.created_by_role or "",
+            "Supervisor_By": self.supervisor_by or "",
+            "Supervisor_Remark": self.supervisor_remark or "",
+            "Coordinator_Decision": self.coordinator_decision or "",
+            "Coordinator_By": self.coordinator_by or "",
+            "Coordinator_Remark": self.coordinator_remark or "",
+            "MF_Manager_By": self.mf_manager_by or "",
+            "MF_Manager_Remark": self.mf_manager_remark or "",
+            "Plant_Head_By": self.plant_head_by or "",
+            "Plant_Head_Remark": self.plant_head_remark or "",
+            "Op_Head_By": self.op_head_by or "",
+            "Op_Head_Remark": self.op_head_remark or "",
         }
 
     def __str__(self) -> str:
@@ -327,3 +431,206 @@ class ManpowerAction(models.Model):
 
     def __str__(self) -> str:
         return f"[{self.period_ym}] {self.emp_uid} (HR: {self.hr_status or '--'})"
+
+
+class DailyPlanEntry(models.Model):
+    """Per-month shift-level Daily Production Plan entry (Production Planner tab)."""
+
+    period_ym = models.CharField(max_length=7, db_index=True, default="2026-12")
+    plan_key = models.CharField(max_length=255, db_index=True)
+    date = models.CharField(max_length=16, db_index=True)
+    mf = models.CharField(max_length=64, db_index=True)
+    line = models.CharField(max_length=128, blank=True, default="")
+    part = models.CharField(max_length=128, db_index=True)
+    name = models.CharField(max_length=255, blank=True, default="")
+    shift_a = models.FloatField(default=0.0)
+    shift_b = models.FloatField(default=0.0)
+    shift_c = models.FloatField(default=0.0)
+    total_qty = models.FloatField(default=0.0)
+    source = models.CharField(max_length=16, default="MANUAL")
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="mis_daily_plan_entries",
+    )
+
+    class Meta:
+        ordering = ["date", "mf", "part"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "plan_key"], name="uniq_mis_daily_plan_period_key"
+            )
+        ]
+        verbose_name = "Daily Production Plan Entry"
+        verbose_name_plural = "Daily Production Plan Entries"
+
+    def to_frontend_dict(self) -> dict:
+        return {
+            "plan_key": self.plan_key,
+            "date": self.date,
+            "mf": self.mf,
+            "line": self.line,
+            "part": self.part,
+            "name": self.name,
+            "shift_a": self.shift_a,
+            "shift_b": self.shift_b,
+            "shift_c": self.shift_c,
+            "plan_qty": self.total_qty,
+            "total_qty": self.total_qty,
+            "source": self.source,
+            "updated_at": self.updated_at_iso or (self.updated_at.isoformat() if self.updated_at else ""),
+        }
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.date} {self.mf} {self.part} ({self.total_qty})"
+
+
+class ShiftActualEntry(models.Model):
+    """Per-month Team Leader shift production entry with 6-stage workflow state."""
+
+    period_ym = models.CharField(max_length=7, db_index=True, default="2026-12")
+    entry_key = models.CharField(max_length=255, db_index=True)
+    date = models.CharField(max_length=16, db_index=True)
+    mf = models.CharField(max_length=64, db_index=True)
+    line = models.CharField(max_length=128, blank=True, default="")
+    part = models.CharField(max_length=128, db_index=True)
+    name = models.CharField(max_length=255, blank=True, default="")
+    shift = models.CharField(max_length=8, db_index=True)
+    plan_qty = models.FloatField(default=0.0)
+    actual_qty = models.FloatField(default=0.0)
+    scrap_qty = models.FloatField(default=0.0)
+    downtime_mins = models.FloatField(default=0.0)
+    team_leader = models.CharField(max_length=120, blank=True, default="")
+    remarks = models.TextField(blank=True, default="")
+    workflow_status = models.CharField(max_length=40, default="PENDING_SUPERVISOR", db_index=True)
+    submitted_by = models.CharField(max_length=120, blank=True, default="")
+    is_unplanned = models.IntegerField(default=0)
+    created_on_date = models.CharField(max_length=16, blank=True, default="")
+
+    supervisor_by = models.CharField(max_length=120, blank=True, default="")
+    supervisor_at = models.CharField(max_length=64, blank=True, default="")
+    supervisor_remark = models.TextField(blank=True, default="")
+
+    coordinator_by = models.CharField(max_length=120, blank=True, default="")
+    coordinator_at = models.CharField(max_length=64, blank=True, default="")
+    coordinator_decision = models.CharField(max_length=32, blank=True, default="")
+    coordinator_remark = models.TextField(blank=True, default="")
+
+    mf_manager_by = models.CharField(max_length=120, blank=True, default="")
+    mf_manager_at = models.CharField(max_length=64, blank=True, default="")
+    mf_manager_remark = models.TextField(blank=True, default="")
+
+    plant_head_by = models.CharField(max_length=120, blank=True, default="")
+    plant_head_at = models.CharField(max_length=64, blank=True, default="")
+    plant_head_remark = models.TextField(blank=True, default="")
+
+    op_head_by = models.CharField(max_length=120, blank=True, default="")
+    op_head_at = models.CharField(max_length=64, blank=True, default="")
+    op_head_remark = models.TextField(blank=True, default="")
+
+    updated_at_iso = models.CharField(max_length=64, blank=True, default="")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-date", "mf", "shift", "part"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["period_ym", "entry_key"], name="uniq_mis_shift_actual_period_key"
+            )
+        ]
+        verbose_name = "Team Leader Shift Actual Entry"
+        verbose_name_plural = "Team Leader Shift Actual Entries"
+
+    def to_frontend_dict(self) -> dict:
+        return {
+            "entry_key": self.entry_key,
+            "date": self.date,
+            "mf": self.mf,
+            "line": self.line,
+            "part": self.part,
+            "name": self.name,
+            "shift": self.shift,
+            "plan_qty": self.plan_qty,
+            "actual_qty": self.actual_qty,
+            "scrap_qty": self.scrap_qty,
+            "downtime_mins": self.downtime_mins,
+            "team_leader": self.team_leader,
+            "remarks": self.remarks,
+            "workflow_status": self.workflow_status,
+            "submitted_by": self.submitted_by,
+            "is_unplanned": self.is_unplanned,
+            "created_on_date": self.created_on_date,
+            "supervisor_by": self.supervisor_by,
+            "supervisor_at": self.supervisor_at,
+            "supervisor_remark": self.supervisor_remark,
+            "coordinator_by": self.coordinator_by,
+            "coordinator_at": self.coordinator_at,
+            "coordinator_decision": self.coordinator_decision,
+            "coordinator_remark": self.coordinator_remark,
+            "mf_manager_by": self.mf_manager_by,
+            "mf_manager_at": self.mf_manager_at,
+            "mf_manager_remark": self.mf_manager_remark,
+            "plant_head_by": self.plant_head_by,
+            "plant_head_at": self.plant_head_at,
+            "plant_head_remark": self.plant_head_remark,
+            "op_head_by": self.op_head_by,
+            "op_head_at": self.op_head_at,
+            "op_head_remark": self.op_head_remark,
+            "updated_at": self.updated_at_iso or (self.updated_at.isoformat() if self.updated_at else ""),
+        }
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.entry_key} ({self.workflow_status})"
+
+
+class WorkflowAuditLog(models.Model):
+    """Per-month append-only audit trail for Shift Actuals & 4M Deviations workflow actions."""
+
+    id = models.CharField(max_length=64, primary_key=True)
+    period_ym = models.CharField(max_length=7, db_index=True, default="2026-12")
+    item_type = models.CharField(max_length=32, db_index=True)
+    item_key = models.CharField(max_length=255, db_index=True)
+    entry_date = models.CharField(max_length=32, blank=True, default="")
+    mf = models.CharField(max_length=64, blank=True, default="")
+    shift = models.CharField(max_length=8, blank=True, default="")
+    part = models.CharField(max_length=128, blank=True, default="")
+    from_status = models.CharField(max_length=40, blank=True, default="")
+    to_status = models.CharField(max_length=40, blank=True, default="")
+    action = models.CharField(max_length=64)
+    actor_username = models.CharField(max_length=120, blank=True, default="")
+    actor_name = models.CharField(max_length=120, blank=True, default="")
+    actor_role = models.CharField(max_length=40, blank=True, default="")
+    remark = models.TextField(blank=True, default="")
+    created_at_iso = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created_at_iso", "-created_at"]
+        verbose_name = "Workflow Audit Log"
+        verbose_name_plural = "Workflow Audit Logs"
+
+    def to_frontend_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "item_type": self.item_type,
+            "item_key": self.item_key,
+            "entry_date": self.entry_date,
+            "mf": self.mf,
+            "shift": self.shift,
+            "part": self.part,
+            "from_status": self.from_status,
+            "to_status": self.to_status,
+            "action": self.action,
+            "actor_username": self.actor_username,
+            "actor_name": self.actor_name,
+            "actor_role": self.actor_role,
+            "remark": self.remark,
+            "created_at": self.created_at_iso,
+        }
+
+    def __str__(self) -> str:
+        return f"[{self.period_ym}] {self.item_type}:{self.item_key} {self.from_status} -> {self.to_status}"

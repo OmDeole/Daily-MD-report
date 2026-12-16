@@ -9,9 +9,82 @@ import os
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 APP_LABEL = "executive_mis"
 ALLOWED_EXCEL_EXTENSIONS = (".xlsx", ".xls", ".xlsm", ".csv")
+
+# Plant Workflow & Executive Roles (matching upstream 48d83ce)
+PLANT_ROLES: Tuple[str, ...] = (
+    "TEAM_LEADER",
+    "SHIFT_SUPERVISOR",
+    "PRODUCTION_PLANNER",
+    "PRODUCTION_COORDINATOR",
+    "MF_MANAGER",
+    "PLANT_HEAD",
+    "OPERATION_HEAD",
+)
+
+ROLE_LABELS: Dict[str, str] = {
+    "TEAM_LEADER": "Team Leader",
+    "SHIFT_SUPERVISOR": "Shift Supervisor",
+    "PRODUCTION_PLANNER": "Production Planner",
+    "PRODUCTION_COORDINATOR": "Production Coordinator",
+    "MF_MANAGER": "Mini Factory Manager",
+    "PLANT_HEAD": "Plant Head",
+    "OPERATION_HEAD": "Operation Head",
+}
+
+ALLOWED_SCOPE_MFS = ("ALL", "MF1", "MF2", "MF3", "Machining")
+ALLOWED_SCOPE_SHIFTS = ("ALL", "A", "B", "C")
+
+
+def role_requires_login_shift(role: str) -> bool:
+    return str(role or "").strip().upper() in ("TEAM_LEADER", "SHIFT_SUPERVISOR")
+
+
+def normalize_mf_scope(raw: Any) -> str:
+    s = str(raw or "ALL").strip()
+    up = s.upper()
+    if not up or up == "ALL":
+        return "ALL"
+    if up in ("MF1", "M1", "MINI FACTORY 1", "MINIFACTORY 1"):
+        return "MF1"
+    if up in ("MF2", "M2", "MINI FACTORY 2", "MINIFACTORY 2"):
+        return "MF2"
+    if up in ("MF3", "M3", "MINI FACTORY 3", "MINIFACTORY 3"):
+        return "MF3"
+    if "MACHINING" in up or up in ("M/C", "MC"):
+        return "Machining"
+    return "ALL"
+
+
+def normalize_shift_scope(raw: Any) -> str:
+    up = re.sub(r"^SHIFT\s+", "", str(raw or "ALL").strip().upper())
+    if up in ("A", "B", "C"):
+        return up
+    return "ALL"
+
+
+def mf_matches(scope_mf: str, target_mf: str) -> bool:
+    n_scope = normalize_mf_scope(scope_mf)
+    if n_scope == "ALL":
+        return True
+    return n_scope == normalize_mf_scope(target_mf)
+
+
+def shift_matches(scope_shift: str, target_shift: str) -> bool:
+    n_scope = normalize_shift_scope(scope_shift)
+    if n_scope == "ALL":
+        return True
+    return n_scope == normalize_shift_scope(target_shift)
+
+
+def get_plant_today_iso() -> str:
+    try:
+        return dt.datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    except Exception:
+        return dt.datetime.now(dt.timezone.utc).date().isoformat()
 
 PERIOD_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 MONTH_NAMES = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")

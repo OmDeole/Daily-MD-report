@@ -13,13 +13,17 @@ from django.utils.html import format_html
 
 from .models import (
     CrmRolloverOutput,
+    DailyPlanEntry,
     DashboardCallout,
     DashboardSnapshot,
     Deviation4M,
     InputFileUpload,
     ManpowerAction,
+    MisUserScope,
     ParsedWorkbookData,
     ReportingPeriod,
+    ShiftActualEntry,
+    WorkflowAuditLog,
 )
 from .services import recompute_dashboard_snapshot, rollback_to_upload_version
 from .storage import get_mis_storage, guess_excel_content_type
@@ -219,3 +223,65 @@ class ManpowerActionAdmin(admin.ModelAdmin):
     )
     list_filter = ("period_ym", "unit")
     search_fields = ("emp_uid", "emp_no", "hr_status", "supervisor_action")
+
+
+@admin.register(MisUserScope)
+class MisUserScopeAdmin(admin.ModelAdmin):
+    list_display = ("user", "full_name", "role", "assigned_mf", "assigned_shift", "updated_at")
+    list_filter = ("role", "assigned_mf", "assigned_shift")
+    search_fields = ("user__username", "full_name")
+
+
+@admin.register(DailyPlanEntry)
+class DailyPlanEntryAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "date",
+        "mf",
+        "line",
+        "part",
+        "shift_a",
+        "shift_b",
+        "shift_c",
+        "total_qty",
+        "source",
+    )
+    list_filter = ("period_ym", "mf", "source")
+    search_fields = ("part", "name", "line", "plan_key")
+
+
+@admin.register(ShiftActualEntry)
+class ShiftActualEntryAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "date",
+        "mf",
+        "shift",
+        "part",
+        "plan_qty",
+        "actual_qty",
+        "workflow_status",
+        "team_leader",
+    )
+    list_filter = ("period_ym", "mf", "shift", "workflow_status", "is_unplanned")
+    search_fields = ("entry_key", "part", "name", "team_leader")
+
+
+@admin.register(WorkflowAuditLog)
+class WorkflowAuditLogAdmin(admin.ModelAdmin):
+    list_display = (
+        "period_ym",
+        "created_at_iso",
+        "item_type",
+        "mf",
+        "shift",
+        "part",
+        "action",
+        "from_status",
+        "to_status",
+        "actor_role",
+        "actor_name",
+    )
+    list_filter = ("period_ym", "item_type", "action", "actor_role", "mf")
+    search_fields = ("item_key", "part", "actor_username", "actor_name", "remark")
+    readonly_fields = ("id", "created_at_iso", "created_at")

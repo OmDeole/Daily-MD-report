@@ -82,6 +82,42 @@ DEFAULT_ROLE_GROUPS: Dict[str, List[str]] = {
         "manage_manpower_actions",
         "manage_4m_deviations",
     ],
+    # 7 Plant Workflow Role Groups (upstream 48d83ce)
+    "MIS_Operation_Head": [code for code, _ in ALL_INPUT_MODEL_PERMISSIONS],
+    "MIS_Plant_Head": [code for code, _ in ALL_INPUT_MODEL_PERMISSIONS],
+    "MIS_Production_Planner": [
+        "view_mis_dashboard",
+        "upload_crm",
+        "upload_prod_plan",
+        "upload_demand",
+        "upload_calendar",
+        "manage_mis_periods",
+        "run_crm_rollover",
+    ],
+    "MIS_Production_Coordinator": [
+        "view_mis_dashboard",
+        "upload_prod_plan",
+        "manage_mis_periods",
+        "manage_4m_deviations",
+        "run_crm_rollover",
+    ],
+    "MIS_MF_Manager": [
+        "view_mis_dashboard",
+        "upload_prod_plan",
+        "manage_mis_periods",
+        "manage_4m_deviations",
+        "manage_callouts",
+        "manage_manpower_actions",
+        "run_crm_rollover",
+    ],
+    "MIS_Shift_Supervisor": [
+        "view_mis_dashboard",
+        "manage_4m_deviations",
+    ],
+    "MIS_Team_Leader": [
+        "view_mis_dashboard",
+        "manage_4m_deviations",
+    ],
 }
 
 

@@ -12,6 +12,12 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .constants import (
+    get_plant_today_iso,
+    mf_matches,
+    normalize_mf_scope,
+    shift_matches,
+)
 from .excel_io import (
     MONTHS_SHORT,
     parse_excel_date_to_iso,
@@ -665,11 +671,30 @@ def read_all_production_plan_sheets(plan_wb: Dict[str, Any]) -> List[Dict[str, A
         if not c_part:
             continue
 
-        shift_cols = [
-            col
-            for col in headers
-            if col.strip().upper() in {"A", "B", "C", "SHIFT A", "SHIFT B", "SHIFT C"}
-        ]
+        c_shift_a = next(
+            (
+                col
+                for col in headers
+                if col.strip().upper() in {"A", "SHIFT A", "SHIFT_A", "S1", "1ST SHIFT"}
+            ),
+            None,
+        )
+        c_shift_b = next(
+            (
+                col
+                for col in headers
+                if col.strip().upper() in {"B", "SHIFT B", "SHIFT_B", "S2", "2ND SHIFT"}
+            ),
+            None,
+        )
+        c_shift_c = next(
+            (
+                col
+                for col in headers
+                if col.strip().upper() in {"C", "SHIFT C", "SHIFT_C", "S3", "3RD SHIFT"}
+            ),
+            None,
+        )
 
         last_date_iso = ""
         last_mf = sheet.strip()
@@ -689,9 +714,16 @@ def read_all_production_plan_sheets(plan_wb: Dict[str, Any]) -> List[Dict[str, A
                 if d_iso:
                     last_date_iso = d_iso
 
-            sh_sum = sum(to_float(r.get(sc)) for sc in shift_cols)
-            tot_val = to_float(r.get(c_tot)) if c_tot else 0.0
-            plan_qty = sh_sum if (tot_val == 0 and sh_sum > 0) else tot_val
+            s_a = max(0.0, to_float(r.get(c_shift_a))) if c_shift_a else 0.0
+            s_b = max(0.0, to_float(r.get(c_shift_b))) if c_shift_b else 0.0
+            s_c = max(0.0, to_float(r.get(c_shift_c))) if c_shift_c else 0.0
+            sh_sum = s_a + s_b + s_c
+            tot_val = max(0.0, to_float(r.get(c_tot))) if c_tot else 0.0
+            plan_qty = sh_sum if (tot_val == 0 and sh_sum > 0) else (sh_sum if sh_sum > 0 else tot_val)
+            if sh_sum == 0 and tot_val > 0:
+                s_a = round(tot_val * 0.38, 0)
+                s_b = round(tot_val * 0.35, 0)
+                s_c = max(0.0, num_round(tot_val - s_a - s_b, 2))
 
             consolidated.append(
                 {
@@ -699,11 +731,74 @@ def read_all_production_plan_sheets(plan_wb: Dict[str, Any]) -> List[Dict[str, A
                     "mf": mf,
                     "line": clean_str(r.get(c_line)) if c_line else "",
                     "name": clean_str(r.get(c_name)) if c_name else "",
-                    "plan_qty": plan_qty,
+                    "shift_a": num_round(s_a, 2),
+                    "shift_b": num_round(s_b, 2),
+                    "shift_c": num_round(s_c, 2),
+                    "plan_qty": num_round(plan_qty, 2),
                     "date": last_date_iso,
+                    "source": "EXCEL",
                 }
             )
     return consolidated
+
+
+def merge_production_plan_rows(
+    excel_rows: Sequence[Dict[str, Any]],
+    manual_rows: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Merge Excel Production Plan rows with manual DB entries (manual overrides matching Date::MF::Part)."""
+    merged_map: Dict[str, Dict[str, Any]] = {}
+    for pr in excel_rows:
+        date_val = str(pr.get("date") or "")
+        mf_val = str(pr.get("mf") or "")
+        part_val = str(pr.get("part") or "")
+        key = f"{date_val}::{normalize_mf_scope(mf_val) or mf_val}::{part_val}"
+        if key not in merged_map:
+            merged_map[key] = {
+                "part": part_val,
+                "mf": mf_val,
+                "line": str(pr.get("line") or ""),
+                "name": str(pr.get("name") or ""),
+                "shift_a": num_round(float(pr.get("shift_a") or 0), 2),
+                "shift_b": num_round(float(pr.get("shift_b") or 0), 2),
+                "shift_c": num_round(float(pr.get("shift_c") or 0), 2),
+                "plan_qty": num_round(float(pr.get("plan_qty") or 0), 2),
+                "date": date_val,
+                "source": "EXCEL",
+            }
+        else:
+            existing = merged_map[key]
+            existing["shift_a"] = num_round(existing["shift_a"] + float(pr.get("shift_a") or 0), 2)
+            existing["shift_b"] = num_round(existing["shift_b"] + float(pr.get("shift_b") or 0), 2)
+            existing["shift_c"] = num_round(existing["shift_c"] + float(pr.get("shift_c") or 0), 2)
+            existing["plan_qty"] = num_round(existing["plan_qty"] + float(pr.get("plan_qty") or 0), 2)
+
+    for mr in manual_rows:
+        date_val = str(mr.get("date") or "")
+        mf_val = str(mr.get("mf") or "")
+        part_val = str(mr.get("part") or "")
+        s_a = num_round(float(mr.get("shift_a") or 0), 2)
+        s_b = num_round(float(mr.get("shift_b") or 0), 2)
+        s_c = num_round(float(mr.get("shift_c") or 0), 2)
+        total = num_round(float(mr.get("plan_qty") or (s_a + s_b + s_c)), 2)
+        key = f"{date_val}::{normalize_mf_scope(mf_val) or mf_val}::{part_val}"
+        merged_map[key] = {
+            "part": part_val,
+            "mf": mf_val,
+            "line": str(mr.get("line") or mf_val),
+            "name": str(mr.get("name") or part_val),
+            "shift_a": s_a,
+            "shift_b": s_b,
+            "shift_c": s_c,
+            "plan_qty": total,
+            "date": date_val,
+            "source": "MANUAL",
+        }
+
+    return sorted(
+        merged_map.values(),
+        key=lambda r: (str(r.get("date") or ""), str(r.get("mf") or ""), str(r.get("part") or "")),
+    )
 
 
 def build_critical_rmpm_payload(
@@ -1718,6 +1813,9 @@ def build_strict_data(
     period_label: str = "",
     input_dir_label: str = "/Input",
     default_fallback_date: str = "",
+    merged_plan_rows: Optional[List[Dict[str, Any]]] = None,
+    team_leader_actuals: Sequence[Dict[str, Any]] = (),
+    workflow_audit_log: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Any]:
     required_slots = [
         ("prod_plan", "Production Plan.xlsx"),
@@ -1743,25 +1841,41 @@ def build_strict_data(
             folder_label=f"{input_dir_label.rstrip('/')}/Manpower Data",
         )
         rmpm_payload = build_critical_rmpm_payload(rmpm_wb, mb52_wb, [], fallback_date)
+        plan_wb_early = bundle.singletons.get("prod_plan")
+        early_plan_rows = (
+            list(merged_plan_rows)
+            if merged_plan_rows is not None
+            else (read_all_production_plan_sheets(plan_wb_early) if plan_wb_early else [])
+        )
         return {
             "meta": {
                 "period_ym": period_ym,
                 "period_label": period_label,
                 "input_dir": input_dir_label,
                 "default_ref_date": fallback_date,
+                "server_today": get_plant_today_iso(),
                 "total_working_days": total_working_days,
                 "minifactories": [],
                 "calendar": cal_records,
                 "has_crm_rollover": False,
-                "has_data": bool(rmpm_payload["available"] or manpower_payload["available"]),
+                "has_data": bool(
+                    rmpm_payload["available"]
+                    or manpower_payload["available"]
+                    or early_plan_rows
+                    or team_leader_actuals
+                ),
                 "missing_files": missing_required,
                 "missing_required_files": missing_required,
             },
             "products": [],
             "daily_events": [],
+            "daily_reconciliation": [],
             "deviations": filtered_deviations,
             "callouts": list(callouts),
             "manpower_actions": mp_actions_map,
+            "planner_rows": early_plan_rows,
+            "team_leader_actuals": list(team_leader_actuals),
+            "workflow_audit_log": list(workflow_audit_log),
             "rmpm": rmpm_payload,
             "crm": {
                 "available": False,
@@ -1891,8 +2005,12 @@ def build_strict_data(
                 if is_valid_mf(dmf):
                     demand_mf_map[p] = dmf
 
-    # E. Production Plan.xlsx
-    plan_rows = read_all_production_plan_sheets(plan_wb) if plan_wb else []
+    # E. Production Plan (Merged Production Plan.xlsx + Manual Planner Entries)
+    plan_rows = (
+        list(merged_plan_rows)
+        if merged_plan_rows is not None
+        else (read_all_production_plan_sheets(plan_wb) if plan_wb else [])
+    )
     plan_part_map: Dict[str, Dict[str, Any]] = {}
     explicit_day_part_map: Dict[str, float] = {}
     for pr in plan_rows:
@@ -2021,22 +2139,120 @@ def build_strict_data(
             "tot_month_plan_q": num_round(tot_month_plan_q, 2),
             "tot_month_plan_v": num_round(tot_month_plan_q * unit_price, 2),
             "sheet_total_plan_q": num_round(sheet_plan_q, 2),
+            "daily_act": {},
         }
         product_catalog.append(p_obj)
         valid_part_lookup[part_no] = p_obj
 
+    # SAP MB51 day-level posted quantities (strictly separate from Team Leader shift entries)
     actual_day_part_map: Dict[str, float] = {}
     for m in mb51_rows:
-        if not m["date"] or m["part"] not in valid_part_lookup:
+        if not m["date"] or not m["part"]:
             continue
         dk = f"{m['date']}::{m['part']}"
         actual_day_part_map[dk] = actual_day_part_map.get(dk, 0.0) + m["qty"]
+        if m["part"] in valid_part_lookup:
+            d_act = valid_part_lookup[m["part"]]["daily_act"]
+            d_act[m["date"]] = num_round(d_act.get(m["date"], 0.0) + m["qty"], 2)
+
+    # Cumulate Team Leader shift entries (A + B + C) to Day level separately from SAP MB51
+    tl_day_part_map: Dict[str, float] = {}
+    recon_map: Dict[str, Dict[str, Any]] = {}
+
+    def _get_recon_row(date: str, mf: str, line: str, part: str, name: str) -> Dict[str, Any]:
+        rk = f"{date}::{normalize_mf_short(mf)}::{part}"
+        if rk not in recon_map:
+            recon_map[rk] = {
+                "date": date,
+                "mf": mf,
+                "line": line or mf,
+                "part": part,
+                "name": name or part,
+                "plan_a": 0.0,
+                "plan_b": 0.0,
+                "plan_c": 0.0,
+                "day_plan_q": 0.0,
+                "tl_a": 0.0,
+                "tl_b": 0.0,
+                "tl_c": 0.0,
+                "tl_day_q": 0.0,
+                "sap_mb51_q": 0.0,
+                "sap_vs_tl_delta": 0.0,
+                "effective_act_q": 0.0,
+                "actual_source": "NONE",
+                "is_unplanned": False,
+            }
+        return recon_map[rk]
+
+    for pr in plan_rows:
+        if not pr.get("date") or not pr.get("part") or not pr.get("mf"):
+            continue
+        rr = _get_recon_row(
+            pr["date"], pr["mf"], pr.get("line") or pr["mf"], pr["part"], pr.get("name") or pr["part"]
+        )
+        rr["plan_a"] += float(pr.get("shift_a") or 0.0)
+        rr["plan_b"] += float(pr.get("shift_b") or 0.0)
+        rr["plan_c"] += float(pr.get("shift_c") or 0.0)
+        rr["day_plan_q"] = rr["plan_a"] + rr["plan_b"] + rr["plan_c"]
+
+    for tl in team_leader_actuals:
+        if not tl.get("date") or not tl.get("part") or not tl.get("mf"):
+            continue
+        dk = f"{tl['date']}::{tl['part']}"
+        q = float(tl.get("actual_qty") or 0.0)
+        tl_day_part_map[dk] = tl_day_part_map.get(dk, 0.0) + q
+        rr = _get_recon_row(
+            tl["date"], tl["mf"], tl.get("line") or tl["mf"], tl["part"], tl.get("name") or tl["part"]
+        )
+        sh = str(tl.get("shift") or "").upper()
+        if sh == "A":
+            rr["tl_a"] += q
+        elif sh == "B":
+            rr["tl_b"] += q
+        elif sh == "C":
+            rr["tl_c"] += q
+        rr["tl_day_q"] = rr["tl_a"] + rr["tl_b"] + rr["tl_c"]
+        if tl.get("is_unplanned") or rr["day_plan_q"] <= 0:
+            rr["is_unplanned"] = True
+
+    for dk, mb_qty in actual_day_part_map.items():
+        d_str, p_str = dk.split("::", 1)
+        prod = valid_part_lookup.get(p_str)
+        if not prod:
+            continue
+        rr = _get_recon_row(
+            d_str, prod["mf"], prod.get("line") or prod["mf"], p_str, prod.get("name") or p_str
+        )
+        rr["sap_mb51_q"] = num_round(mb_qty, 2)
+
+    daily_reconciliation: List[Dict[str, Any]] = []
+    for rr in recon_map.values():
+        dk = f"{rr['date']}::{rr['part']}"
+        mb_qty = num_round(float(actual_day_part_map.get(dk, rr["sap_mb51_q"] or 0.0)), 2)
+        rr["sap_mb51_q"] = mb_qty
+        rr["tl_day_q"] = num_round(rr["tl_day_q"], 2)
+        rr["sap_vs_tl_delta"] = num_round(mb_qty - rr["tl_day_q"], 2)
+        if mb_qty > 0:
+            rr["effective_act_q"] = mb_qty
+            rr["actual_source"] = "SAP_MB51"
+        elif rr["tl_day_q"] > 0:
+            rr["effective_act_q"] = rr["tl_day_q"]
+            rr["actual_source"] = "TL_PENDING_SAP"
+        else:
+            rr["effective_act_q"] = 0.0
+            rr["actual_source"] = "NONE"
+        daily_reconciliation.append(rr)
+
+    daily_reconciliation.sort(key=lambda r: (r["date"], ""), reverse=True)
+    daily_reconciliation.sort(key=lambda r: (r["mf"], r["part"]))
+    daily_reconciliation.sort(key=lambda r: r["date"], reverse=True)
 
     active_dp_keys = sorted(
         {
             *(k for k in explicit_day_part_map.keys() if k.split("::")[1] in valid_part_lookup),
             *(k for k in crm_daily_plan_map.keys() if k.split("::")[1] in valid_part_lookup),
-            *actual_day_part_map.keys(),
+            *(k for k in actual_day_part_map.keys() if k.split("::")[1] in valid_part_lookup),
+            *(k for k in tl_day_part_map.keys() if k.split("::")[1] in valid_part_lookup),
         }
     )
 
@@ -2045,6 +2261,9 @@ def build_strict_data(
         d_str, p_str = dk.split("::", 1)
         sh_q = float(explicit_day_part_map.get(dk, 0.0))
         crm_q = float(crm_daily_plan_map.get(dk, 0.0))
+        sap_q = num_round(float(actual_day_part_map.get(dk, 0.0)), 2)
+        tl_q = num_round(float(tl_day_part_map.get(dk, 0.0)), 2)
+        effective_act_q = sap_q if sap_q > 0 else tl_q
         daily_part_events.append(
             {
                 "date": d_str,
@@ -2052,7 +2271,11 @@ def build_strict_data(
                 "plan_q": num_round(sh_q, 2),
                 "sheet_plan_q": num_round(sh_q, 2),
                 "crm_plan_q": num_round(crm_q, 2),
-                "act_q": num_round(actual_day_part_map.get(dk, 0.0), 2),
+                "act_q": effective_act_q,
+                "sap_mb51_q": sap_q,
+                "tl_day_q": tl_q,
+                "sap_vs_tl_delta": num_round(sap_q - tl_q, 2),
+                "actual_source": "SAP_MB51" if sap_q > 0 else ("TL_PENDING_SAP" if tl_q > 0 else "NONE"),
             }
         )
 
@@ -2239,19 +2462,30 @@ def build_strict_data(
             "period_label": period_label,
             "input_dir": input_dir_label,
             "default_ref_date": default_ref_date,
+            "server_today": get_plant_today_iso(),
             "total_working_days": total_working_days,
             "minifactories": minifactories,
             "calendar": cal_records,
             "has_crm_rollover": bool(crm_full["available"]),
-            "has_data": bool(product_catalog or rmpm_payload["available"] or manpower_payload["available"]),
+            "has_data": bool(
+                product_catalog
+                or rmpm_payload["available"]
+                or manpower_payload["available"]
+                or plan_rows
+                or team_leader_actuals
+            ),
             "missing_files": [],
             "missing_required_files": [],
         },
         "products": product_catalog,
         "daily_events": daily_part_events,
+        "daily_reconciliation": daily_reconciliation,
         "deviations": filtered_deviations,
         "callouts": list(callouts),
         "manpower_actions": mp_actions_map,
+        "planner_rows": plan_rows,
+        "team_leader_actuals": list(team_leader_actuals),
+        "workflow_audit_log": list(workflow_audit_log),
         "rmpm": rmpm_payload,
         "crm": {
             "available": crm_full["available"],
@@ -2273,3 +2507,246 @@ def build_strict_data(
         "manpower": manpower_payload,
         "missing_price_exceptions": missing_price_exceptions,
     }
+
+
+def build_scoped_data_for_user(
+    full_payload: Dict[str, Any],
+    user_dict: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    Filter a full dashboard payload strictly according to user role, assigned MF, and assigned shift.
+    When `user_dict` is None (open mode) or executive (`PLANT_HEAD` / `OPERATION_HEAD`), returns full data.
+    """
+    if not user_dict:
+        return full_payload
+
+    role = str(user_dict.get("role") or "").upper()
+    if role in ("PLANT_HEAD", "OPERATION_HEAD", "ADMIN", "EXECUTIVE_VIEWER"):
+        return full_payload
+
+    assigned_mf = str(user_dict.get("assigned_mf") or "ALL")
+    assigned_shift = str(user_dict.get("assigned_shift") or "ALL")
+    meta = dict(full_payload.get("meta") or {})
+    default_ref = meta.get("default_ref_date", "")
+
+    empty_rmpm = {
+        "available": False,
+        "cutoff_date": default_ref,
+        "dates": [],
+        "suppliers": [],
+        "weeks": [],
+        "part1": [],
+        "part2": [],
+        "solean": [],
+        "hyundai": [],
+    }
+    empty_crm = {
+        "available": False,
+        "cutoff_date": default_ref,
+        "cutoff_week": 1,
+        "weeks": [],
+        "lines": [],
+        "rows": [],
+    }
+    empty_daily_exec = {
+        "cutoff_date": default_ref,
+        "lines": [],
+        "part_daily": [],
+        "weekly": [],
+        "week_parts": [],
+        "crm_daily_act": [],
+        "calendar_weeks": [],
+    }
+    empty_manpower = {
+        "available": False,
+        "units": [],
+        "shifts": [],
+        "categories": [],
+        "dates": [],
+        "records": [],
+        "employees": [],
+        "requirements_by_month": {},
+        "working_days_by_month": {},
+    }
+
+    products = full_payload.get("products") or []
+    planner_rows = full_payload.get("planner_rows") or []
+    tl_actuals = full_payload.get("team_leader_actuals") or []
+    deviations = full_payload.get("deviations") or []
+    audit_log = full_payload.get("workflow_audit_log") or []
+    recon = full_payload.get("daily_reconciliation") or []
+    daily_events = full_payload.get("daily_events") or []
+
+    # 1. TEAM LEADER: assigned MF & shift entry + shift 4M logs
+    if role == "TEAM_LEADER":
+        scoped_prods = [
+            {
+                "part": p["part"],
+                "name": p["name"],
+                "mf": p["mf"],
+                "line": p["line"],
+                "daily_act": p.get("daily_act") or {},
+            }
+            for p in products
+            if mf_matches(assigned_mf, p.get("mf"))
+        ]
+        return {
+            "meta": {**meta, "minifactories": [assigned_mf]},
+            "products": scoped_prods,
+            "daily_events": [],
+            "daily_reconciliation": [r for r in recon if mf_matches(assigned_mf, r.get("mf"))],
+            "deviations": [d for d in deviations if mf_matches(assigned_mf, d.get("Mini Factory"))],
+            "callouts": [],
+            "manpower_actions": {},
+            "planner_rows": [r for r in planner_rows if mf_matches(assigned_mf, r.get("mf"))],
+            "team_leader_actuals": [
+                a
+                for a in tl_actuals
+                if mf_matches(assigned_mf, a.get("mf"))
+                and shift_matches(assigned_shift, a.get("shift"))
+            ],
+            "workflow_audit_log": [
+                l
+                for l in audit_log
+                if mf_matches(assigned_mf, l.get("mf"))
+                and (not l.get("shift") or l.get("shift") == "ALL" or shift_matches(assigned_shift, l.get("shift")))
+            ],
+            "rmpm": empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": empty_manpower,
+            "missing_price_exceptions": [],
+        }
+
+    # 2. SHIFT SUPERVISOR: all plant MFs, strictly for login-selected shift (verify-only)
+    if role == "SHIFT_SUPERVISOR":
+        return {
+            "meta": meta,
+            "products": [
+                {
+                    "part": p["part"],
+                    "name": p["name"],
+                    "mf": p["mf"],
+                    "line": p["line"],
+                    "daily_act": p.get("daily_act") or {},
+                }
+                for p in products
+            ],
+            "daily_events": [],
+            "daily_reconciliation": recon,
+            "deviations": [
+                d
+                for d in deviations
+                if not d.get("Shift") or d.get("Shift") == "ALL" or shift_matches(assigned_shift, d.get("Shift"))
+            ],
+            "callouts": [],
+            "manpower_actions": {},
+            "planner_rows": planner_rows,
+            "team_leader_actuals": [
+                a for a in tl_actuals if shift_matches(assigned_shift, a.get("shift"))
+            ],
+            "workflow_audit_log": [
+                l
+                for l in audit_log
+                if not l.get("shift") or l.get("shift") == "ALL" or shift_matches(assigned_shift, l.get("shift"))
+            ],
+            "rmpm": empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": empty_manpower,
+            "missing_price_exceptions": [],
+        }
+
+    # 3. PRODUCTION PLANNER: Production Planner + CRM Rollover across MFs
+    if role == "PRODUCTION_PLANNER":
+        return {
+            "meta": meta,
+            "products": [
+                {
+                    "part": p["part"],
+                    "name": p["name"],
+                    "mf": p["mf"],
+                    "line": p["line"],
+                    "daily_act": p.get("daily_act") or {},
+                }
+                for p in products
+            ],
+            "daily_events": [],
+            "daily_reconciliation": recon,
+            "deviations": [],
+            "callouts": [],
+            "manpower_actions": {},
+            "planner_rows": planner_rows,
+            "team_leader_actuals": [],
+            "workflow_audit_log": [],
+            "rmpm": empty_rmpm,
+            "crm": full_payload.get("crm") or empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": empty_manpower,
+            "missing_price_exceptions": [],
+        }
+
+    # 4. PRODUCTION COORDINATOR: assigned MF (Plan vs Actual + Planner + Accept/Reject)
+    if role == "PRODUCTION_COORDINATOR":
+        scoped_products = [p for p in products if mf_matches(assigned_mf, p.get("mf"))]
+        scoped_part_set = {p["part"] for p in scoped_products}
+        return {
+            "meta": {**meta, "minifactories": [assigned_mf]},
+            "products": scoped_products,
+            "daily_events": [e for e in daily_events if e.get("part") in scoped_part_set],
+            "daily_reconciliation": [r for r in recon if mf_matches(assigned_mf, r.get("mf"))],
+            "deviations": [d for d in deviations if mf_matches(assigned_mf, d.get("Mini Factory"))],
+            "callouts": [],
+            "manpower_actions": {},
+            "planner_rows": [r for r in planner_rows if mf_matches(assigned_mf, r.get("mf"))],
+            "team_leader_actuals": [a for a in tl_actuals if mf_matches(assigned_mf, a.get("mf"))],
+            "workflow_audit_log": [l for l in audit_log if mf_matches(assigned_mf, l.get("mf"))],
+            "rmpm": empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": empty_daily_exec,
+            "manpower": empty_manpower,
+            "missing_price_exceptions": [],
+        }
+
+    # 5. MINI FACTORY MANAGER: assigned MF (4M/Escalation, Plan vs Actual, Daily Update, Manpower)
+    if role == "MF_MANAGER":
+        scoped_products = [p for p in products if mf_matches(assigned_mf, p.get("mf"))]
+        scoped_part_set = {p["part"] for p in scoped_products}
+        mp = full_payload.get("manpower") or {}
+        if mp and mp.get("available"):
+            scoped_mp = {
+                **mp,
+                "units": [u for u in (mp.get("units") or []) if mf_matches(assigned_mf, u)],
+                "records": [r for r in (mp.get("records") or []) if mf_matches(assigned_mf, r.get("unit"))],
+                "employees": [e for e in (mp.get("employees") or []) if mf_matches(assigned_mf, e.get("unit"))],
+            }
+        else:
+            scoped_mp = empty_manpower
+        daily_exec = full_payload.get("daily_exec") or empty_daily_exec
+        return {
+            "meta": {**meta, "minifactories": [assigned_mf]},
+            "products": scoped_products,
+            "daily_events": [e for e in daily_events if e.get("part") in scoped_part_set],
+            "daily_reconciliation": [r for r in recon if mf_matches(assigned_mf, r.get("mf"))],
+            "deviations": [d for d in deviations if mf_matches(assigned_mf, d.get("Mini Factory"))],
+            "callouts": full_payload.get("callouts") or [],
+            "manpower_actions": full_payload.get("manpower_actions") or {},
+            "planner_rows": [r for r in planner_rows if mf_matches(assigned_mf, r.get("mf"))],
+            "team_leader_actuals": [a for a in tl_actuals if mf_matches(assigned_mf, a.get("mf"))],
+            "workflow_audit_log": [l for l in audit_log if mf_matches(assigned_mf, l.get("mf"))],
+            "rmpm": empty_rmpm,
+            "crm": empty_crm,
+            "daily_exec": {
+                **daily_exec,
+                "part_daily": [p for p in (daily_exec.get("part_daily") or []) if mf_matches(assigned_mf, p.get("mf"))],
+                "week_parts": [w for w in (daily_exec.get("week_parts") or []) if mf_matches(assigned_mf, w.get("mf"))],
+                "crm_daily_act": [
+                    c for c in (daily_exec.get("crm_daily_act") or [])
+                    if (mf_matches(assigned_mf, c.get("mf")) if c.get("mf") else c.get("part") in scoped_part_set)
+                ],
+            },
+            "manpower": scoped_mp,
+            "missing_price_exceptions": [],
+        }
+
+    return full_payload
